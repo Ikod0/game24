@@ -12,7 +12,7 @@ body{margin:0;background:#f4f4f4;color:var(--text)}
 main{width:min(100% - 2rem,32rem);margin:auto;padding:clamp(1.5rem,5vw,2.75rem) 0 2rem}
 header{display:grid;place-items:center;margin-bottom:1rem}
 h1,h2,p{margin:0}
-.mark{display:grid;place-items:center;width:3.2rem;aspect-ratio:1;border-radius:.9rem;background:#363636;color:#fff;font-size:1.38rem;font-weight:850;transform:rotate(-6deg)}
+.mark{display:grid;place-items:center;width:3.2rem;min-height:0;aspect-ratio:1;padding:0;border:0;border-radius:.9rem;background:#363636;color:#fff;font-size:1.38rem;font-weight:850;transform:rotate(-6deg)}
 .camera{display:grid;place-items:center;position:relative;isolation:isolate;aspect-ratio:1;overflow:hidden;border:1px solid #b9b9b9;border-radius:1.45rem;background:#e9e9e9}
 .camera:not(.live){background:repeating-linear-gradient(135deg,#f8f8f8 0 14px,#f0f0f0 14px 28px)}
 video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
@@ -49,7 +49,7 @@ li span{color:var(--accent)}
 </head>
 <body>
 <main>
-<header><h1 class="mark" aria-label="Game 24">24</h1></header>
+<header><h1 aria-label="Game 24"><button class="mark" id="reload-page" type="button" aria-label="Reload Game 24">24</button></h1></header>
 <div id="camera" class="camera" aria-label="Camera preview">
   <video id="video" autoplay muted playsinline aria-label="Live camera feed"></video>
   <div class="frame" aria-hidden="true"></div>
@@ -294,11 +294,11 @@ function quadrilateral(boundary, count) {
 
 const visited = new Uint8Array(SIZE * SIZE);
 const queue = new Int32Array(SIZE * SIZE);
-function findCards(gray, threshold, size = SIZE, seen = visited, work = queue) {
+function findCards(gray, threshold, size = SIZE, seen = visited, work = queue, darker = false) {
   seen.fill(0);
   const cards = [];
   for (let start = 0; start < gray.length; start++) {
-    if (seen[start] || gray[start] < threshold) continue;
+    if (seen[start] || (darker ? gray[start] > threshold : gray[start] < threshold)) continue;
     seen[start] = 1;
     work[0] = start;
     let head = 0, tail = 1, clipped = false;
@@ -312,7 +312,7 @@ function findCards(gray, threshold, size = SIZE, seen = visited, work = queue) {
       let boundary = false;
       for (let direction = 0; direction < 4; direction++) {
         const neighbor = direction === 0 ? left : direction === 1 ? right : direction === 2 ? up : down;
-        if (neighbor < 0 || gray[neighbor] < threshold) boundary = true;
+        if (neighbor < 0 || (darker ? gray[neighbor] > threshold : gray[neighbor] < threshold)) boundary = true;
         else if (!seen[neighbor]) {
           seen[neighbor] = 1;
           work[tail++] = neighbor;
@@ -507,7 +507,7 @@ function readCard(gray, corners, size = SIZE) {
   const evidence = twoCorners && Math.max(first.score,second.score) <= .17 ? 3 :
     (match.score <= .16 ? 1.3 : .6);
   if ("JQK".includes(match.rank)) return evidence === 3 ? {face:true,evidence} : null;
-  return {corners, rank: match.rank === "A" ? 1 : Number(match.rank), evidence, shortEdge};
+  return {corners, rank: match.rank === "A" ? 1 : Number(match.rank), evidence, shortEdge, twoCorners};
 }
 
 
@@ -717,6 +717,35 @@ function eightOrTenShape(glyph, allowJoined = false) {
 }
 
 
+
+function slantedRank(glyph, slope) {
+  const shifted = new Uint32Array(GLYPH_H);
+  let extent = 0;
+  for (let y = 0; y < GLYPH_H; y++) {
+    shifted[y] = glyph.rows[y] << (4 + Math.round((y - 11.5) * slope));
+    extent |= shifted[y];
+  }
+  const left = 31 - Math.clz32(extent & -extent), width = 32 - Math.clz32(extent) - left;
+  const rows = new Uint32Array(GLYPH_H);
+  let pixels = 0;
+  for (let y = 0; y < GLYPH_H; y++) {
+    for (let x = 0; x < GLYPH_W; x++) {
+      if (shifted[y] & (1 << (left + Math.floor((x+.5)*width / GLYPH_W)))) rows[y] |= 1 << x;
+    }
+    pixels += differentPixels(rows[y],0);
+  }
+  return {rows,pixels,ratio:glyph.ratio*width / GLYPH_W};
+}
+
+function supportsThreeAfterDeskew(glyph,pair) {
+  for (const direction of [-1,1]) {
+    const mild = pairEvidence(slantedRank(glyph,direction*.09),pair);
+    const strong = pairEvidence(slantedRank(glyph,direction*.18),pair);
+    if (mild < -3 && strong < -3) return true;
+  }
+  return false;
+}
+
 function hasThreeArcs(glyph) {
   // A 3 can have right-side strokes above and below its middle bar.
   // A 5 has its upper stem on the left, even when its foot is on the right.
@@ -787,7 +816,8 @@ function matchRank(glyph) {
     const supportedByArcs = gap < 5 && hasThreeArcs(glyph);
     const supportedByShape = gap <= 3.5 && shapeSupport < -.25;
     const supportedByRightStroke = gap <= 7.25 && shapeSupport < -1.5 && upperStrokeSide(glyph) <= -.30;
-    if (supportedByArcs || supportedByShape || supportedByRightStroke) {
+    const supportedAfterDeskew = gap >= 0 && gap <= 1.5 && shapeSupport < .5 && supportsThreeAfterDeskew(glyph,pair);
+    if (supportedByArcs || supportedByShape || supportedByRightStroke || supportedAfterDeskew) {
       best = pair.classes[0];
       first = second + 2.8;
     }
@@ -1056,7 +1086,21 @@ function localPaper(gray) {
   return localGray;
 }
 
+
+function pairedCornerHand(hits) {
+  if (hits.length !== 8 || hits.some(hit=>!Number.isInteger(hit.rank))) return [];
+  const pairs = hits.map((hit,i)=>hits.flatMap((other,j)=>
+    i !== j && (oppositeIndexes(hit,other) || oppositeIndexes(other,hit)) ? [j] : []));
+  if (pairs.some(neighbors=>neighbors.length !== 1)) return [];
+  return hits.flatMap((hit,i)=>{
+    const j = pairs[i][0];
+    return j > i ? [hit.score <= hits[j].score ? hit : hits[j]] : [];
+  });
+}
+
 function confirmedIndexGroup(hits) {
+  const paired = pairedCornerHand(hits);
+  if (paired.length === 4) return paired;
   const groups = hits.length <= 4 ? [hits] : hits.map(hit =>
     hits.filter(other => Math.cos(hit.angle - other.angle) > .48));
   const valid = groups.filter(group => group.length === 4 && group.every((hit,i) => {
@@ -1187,7 +1231,7 @@ function outlineReading(outlines, corners, result, cutoff) {
   }
 }
 
-function shadowThresholds(gray, threshold, darkSurface, size) {
+function shadowThresholds(gray, threshold, brightSurface, size) {
   const side = size / 2;
   const histograms = Array.from({length:4},()=>new Uint32Array(256));
   for (let y = 0; y < size; y++) {
@@ -1202,20 +1246,23 @@ function shadowThresholds(gray, threshold, darkSurface, size) {
     for (const delta of [-8,0,16]) proposed.add(Math.round((level+delta)/4)*4);
   }
 
-  if (darkSurface) {
+  if (brightSurface) {
     for (const hist of histograms) {
-      // On a dark table, the bright print can dominate the ordinary
-      // threshold. Ignoring the darkest quarter isolates the card edges.
-      const quarter = side * side / 4;
-      let ignored = 0, cutoff = 0;
-      const trimmed = hist.slice();
-      while (cutoff < trimmed.length && ignored + trimmed[cutoff] <= quarter) {
-        ignored += trimmed[cutoff];
-        trimmed[cutoff++] = 0;
-      }
-      const edge = otsuThreshold(trimmed,side*side-ignored);
-      if (edge.best) {
-        for (const delta of [-1,0,1]) proposed.add(edge.threshold+delta);
+
+      // Printed marks can dominate an ordinary threshold. Try a light trim
+      // as well as a wider one, so darker card faces are kept on pale tables.
+      for (const portion of [.01,.25]) {
+        const limit = side * side * portion;
+        let ignored = 0, cutoff = 0;
+        const trimmed = hist.slice();
+        while (cutoff < trimmed.length && ignored + trimmed[cutoff] <= limit) {
+          ignored += trimmed[cutoff];
+          trimmed[cutoff++] = 0;
+        }
+        const edge = otsuThreshold(trimmed,side*side-ignored);
+        if (edge.best) {
+          for (const delta of [-1,0,1]) proposed.add(edge.threshold+delta);
+        }
       }
     }
   }
@@ -1333,27 +1380,30 @@ function scanGray(hist, scene, polarity, buffers) {
   }
   const {threshold,best} = otsuThreshold(hist,gray.length);
   if (best === 0) return {found: [], complete: false};
-  const darkSurface = polarity && hist.subarray(195).reduce((sum,n)=>sum+n,0) > gray.length * .55;
+  const brightSurface = hist.subarray(195).reduce((sum,n)=>sum+n,0) > gray.length * .55;
   let most = [];
   const outlines = [];
   const visitedThresholds = new Set();
   const rankCache = new Map();
   function outlinePass(cutoff) {
-    const value = Math.min(darkSurface ? 253 : 243,Math.max(78,cutoff));
-    if (visitedThresholds.has(value)) return null;
-    visitedThresholds.add(value);
-    const candidates = findCards(gray,value,size,seen,work);
+    const darker = cutoff >= 256;
+    const value = Math.min(brightSurface ? 253 : 243,Math.max(78,cutoff % 256));
+    const pass = value + (darker ? 256 : 0);
+    if (visitedThresholds.has(pass)) return null;
+    visitedThresholds.add(pass);
+    const candidates = findCards(gray,value,size,seen,work,darker);
     const found = [];
     for (const corners of candidates) {
       const cornerKey = corners.map(({x,y})=>x.toFixed(2) + ":" + y.toFixed(2)).join(",");
       if (!rankCache.has(cornerKey)) rankCache.set(cornerKey,readCard(gray,corners,size));
       const rank = rankCache.get(cornerKey);
-      outlineReading(outlines,corners,rank,value);
-      if (rank && !rank.face) found.push(rank);
+      const verified = !darker || rank?.twoCorners || rank?.face;
+      outlineReading(outlines,corners,verified ? rank : null,pass);
+      if (verified && rank && !rank.face) found.push(rank);
     }
     if (found.length > most.length) most = found;
     if (candidates.length !== 4 || found.length !== 4) return null;
-    scanHints[polarity] = {type:"outline",cutoff:value,scene};
+    scanHints[polarity] = {type:"outline",cutoff:pass,scene};
     return {found,complete:true};
   }
 
@@ -1372,10 +1422,19 @@ function scanGray(hist, scene, polarity, buffers) {
     if (hand) return hand;
   }
   // Separated cards in shade and bright light may emerge at different cutoffs.
-  if ((outlines.length >= 2 && outlines.length <= 5) || (darkSurface && outlines.length <= 5)) {
-    for (const cutoff of shadowThresholds(gray,threshold,darkSurface,size)) {
+  if ((outlines.length >= 2 && outlines.length <= 5) || (brightSurface && outlines.length <= 5)) {
+    const cutoffs = shadowThresholds(gray,threshold,brightSurface,size);
+    for (const cutoff of cutoffs) {
       const hand = outlinePass(cutoff);
       if (hand) return hand;
+    }
+    // A card can be slightly darker than a pale tabletop. Reverse only
+    // the outline search, and keep the original rank contrast.
+    if (brightSurface) {
+      for (const cutoff of cutoffs.filter(value=>value>=175)) {
+        const hand = outlinePass(256+cutoff);
+        if (hand) return hand;
+      }
     }
     const recovered = combineOutlines(outlines);
     if (recovered) {
@@ -1714,6 +1773,7 @@ async function startCamera() {
   }
 }
 
+document.querySelector("#reload-page").addEventListener("click", () => location.reload());
 toggle.addEventListener("click", startCamera);
 closeCamera.addEventListener("click", () => { stopCamera(); toggle.focus(); });
 window.addEventListener("pagehide", () => stopCamera());
