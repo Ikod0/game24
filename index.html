@@ -173,7 +173,7 @@ function solve24(ranks) {
 </script>
 <script id="card-detector">
 "use strict";
-const SIZE = 640;
+const SIZE = 640, DETAIL_SIZE = 960;
 const CARD_W = 144, CARD_H = 204;
 const GLYPH_W = 18, GLYPH_H = 24;
 
@@ -225,6 +225,37 @@ function convexHull(points) {
   return half(points).concat(half(points.reverse()));
 }
 
+
+function refineOutline(corners,boundary,edges) {
+  const fits = edges.map((edge,i) => {
+    const start = corners[i], ux = edge.x / edge.length, uy = edge.y / edge.length;
+    const reach = Math.min(4,edge.length * .065);
+    let n = 0, tSum = 0, dSum = 0, ttSum = 0, tdSum = 0;
+    for (const p of boundary) {
+      const dx = p.x-start.x, dy = p.y-start.y;
+      const t = dx * ux + dy * uy, d = dy * ux - dx * uy;
+      // Rounded corners and interior printed shapes should not move the edge.
+      if (t < .19 * edge.length || t > .81 * edge.length || Math.abs(d) > reach) continue;
+      n++; tSum += t; dSum += d; ttSum += t*t; tdSum += t*d;
+    }
+    const variance = n * ttSum - tSum*tSum;
+    if (n < 7 || variance <= 0) return null;
+    const slope = (n*tdSum - tSum*dSum) / variance;
+    if (Math.abs(slope) > .13) return null;
+    const offset = (dSum - slope*tSum) / n;
+    return {x:start.x-uy*offset,y:start.y+ux*offset,dx:ux-uy*slope,dy:uy+ux*slope};
+  });
+  if (fits.some(line=>!line)) return corners;
+  const adjusted = fits.map((next,i) => {
+    const prev = fits[(i+3)%4];
+    const det = prev.dx*next.dy - prev.dy*next.dx;
+    if (Math.abs(det) < .35) return null;
+    const distance = ((next.x-prev.x)*next.dy - (next.y-prev.y)*next.dx) / det;
+    return {x:prev.x+prev.dx*distance,y:prev.y+prev.dy*distance};
+  });
+  return adjusted.every((p,i)=>p && Math.hypot(p.x-corners[i].x,p.y-corners[i].y) <= 6) ? adjusted : corners;
+}
+
 function quadrilateral(boundary, count) {
   const hull = convexHull(boundary);
   if (hull.length < 4) return null;
@@ -246,7 +277,7 @@ function quadrilateral(boundary, count) {
     const q = hull[(i + 1) % 4];
     return sum + p.x * q.y - p.y * q.x;
   }, 0)) / 2;
-  if (count < area * .69 || count > area * 1.19 || edges.some(e => e.length < 45)) return null;
+  if (count < area * .69 || count > area * 1.19 || edges.some(e => e.length < 26)) return null;
   if (edges.some((e, i) => {
     const q = edges[(i + 1) % 4];
     const opposite = edges[(i + 2) % 4];
@@ -256,39 +287,40 @@ function quadrilateral(boundary, count) {
   const pair1 = edges[0].length + edges[2].length, pair2 = edges[1].length + edges[3].length;
   const ratio = Math.min(pair1, pair2) / Math.max(pair1, pair2);
   if (ratio < .42 || ratio > .89) return null;
-  if (pair1 > pair2) hull.push(hull.shift());
-  return hull;
+  const corners = edges.some(edge=>edge.length < 100) ? refineOutline(hull,boundary,edges) : hull;
+  if (pair1 > pair2) corners.push(corners.shift());
+  return corners;
 }
 
 const visited = new Uint8Array(SIZE * SIZE);
 const queue = new Int32Array(SIZE * SIZE);
-function findCards(gray, threshold) {
-  visited.fill(0);
+function findCards(gray, threshold, size = SIZE, seen = visited, work = queue) {
+  seen.fill(0);
   const cards = [];
   for (let start = 0; start < gray.length; start++) {
-    if (visited[start] || gray[start] < threshold) continue;
-    visited[start] = 1;
-    queue[0] = start;
+    if (seen[start] || gray[start] < threshold) continue;
+    seen[start] = 1;
+    work[0] = start;
     let head = 0, tail = 1, clipped = false;
     const outline = [];
     while (head < tail) {
-      const index = queue[head++];
-      const x = index % SIZE, y = Math.floor(index / SIZE);
-      if (x === 0 || y === 0 || x === SIZE - 1 || y === SIZE - 1) clipped = true;
-      const left = x ? index - 1 : -1, right = x < SIZE - 1 ? index + 1 : -1;
-      const up = y ? index - SIZE : -1, down = y < SIZE - 1 ? index + SIZE : -1;
+      const index = work[head++];
+      const x = index % size, y = Math.floor(index / size);
+      if (x === 0 || y === 0 || x === size - 1 || y === size - 1) clipped = true;
+      const left = x ? index - 1 : -1, right = x < size - 1 ? index + 1 : -1;
+      const up = y ? index - size : -1, down = y < size - 1 ? index + size : -1;
       let boundary = false;
       for (let direction = 0; direction < 4; direction++) {
         const neighbor = direction === 0 ? left : direction === 1 ? right : direction === 2 ? up : down;
         if (neighbor < 0 || gray[neighbor] < threshold) boundary = true;
-        else if (!visited[neighbor]) {
-          visited[neighbor] = 1;
-          queue[tail++] = neighbor;
+        else if (!seen[neighbor]) {
+          seen[neighbor] = 1;
+          work[tail++] = neighbor;
         }
       }
       if (boundary && !clipped) outline.push({x, y});
     }
-    if (!clipped && tail >= 3700 && tail <= gray.length * .31) {
+    if (!clipped && tail >= 1040 && tail <= gray.length * .31) {
       const corners = quadrilateral(outline, tail);
       if (corners) cards.push(corners);
     }
@@ -338,7 +370,7 @@ function lookalike(rank) {
   return {"3":"5","5":"3","8":"10","10":"8"}[rank];
 }
 
-function readCorner(gray, map, reverse) {
+function readCorner(gray, map, reverse, size = SIZE, smallRank = false) {
   const w = 48, h = 56;
   const values = new Uint8Array(w * h);
   const nearest = new Uint8Array(w * h);
@@ -347,18 +379,37 @@ function readCorner(gray, map, reverse) {
       const u = (x + 2) / CARD_W, v = (y + 2) / CARD_H;
       const [sx,sy] = map(reverse ? 1 - u : u, reverse ? 1 - v : v);
       const ix = Math.floor(sx), iy = Math.floor(sy);
-      if (ix < 0 || iy < 0 || ix >= SIZE - 1 || iy >= SIZE - 1) continue;
-      const p = iy * SIZE + ix, fx = sx - ix, fy = sy - iy;
+      if (ix < 0 || iy < 0 || ix >= size - 1 || iy >= size - 1) continue;
+      const p = iy * size + ix, fx = sx - ix, fy = sy - iy;
       // Interpolation retains thin strokes when the card falls between camera pixels.
       const top = gray[p] * (1 - fx) + gray[p + 1] * fx;
-      const bottom = gray[p + SIZE] * (1 - fx) + gray[p + SIZE + 1] * fx;
+      const bottom = gray[p + size] * (1 - fx) + gray[p + size + 1] * fx;
       const offset = y * w + x;
       values[offset] = Math.round(top * (1 - fy) + bottom * fy);
-      nearest[offset] = gray[p + Number(fx >= .5) + SIZE * Number(fy >= .5)];
+      nearest[offset] = gray[p + Number(fx >= .5) + size * Number(fy >= .5)];
     }
   }
 
   const primary = readStandardCorner(nearest,w,h);
+
+  if (smallRank) {
+    // A tiny rank may span only a few source pixels. Compare the interpolated
+    // crop at several ink cutoffs before choosing a rank for this corner.
+    const sorted = values.slice().sort();
+    const white = sorted[Math.floor(sorted.length * .80)];
+    const dark = sorted[Math.floor(sorted.length * .028)];
+    if (white - dark < 30) return primary ? [primary] : [];
+    const candidates = primary ? [primary] : [];
+    const levels = new Set([.32,.43,.54,.65].map(f=>Math.round(white - Math.max(27,(white-dark)*f))));
+    for (const cutoff of levels) {
+      const match = rankAtCutoff(values,w,h,cutoff);
+      if (match) candidates.push(match);
+    }
+    const winner = selectCorner(candidates);
+    if (winner) return candidates.filter(candidate=>candidate.rank===winner.rank);
+    return [];
+  }
+
   if (primary && !lookalike(primary.rank)) return [primary];
 
   const sorted = values.slice().sort();
@@ -416,10 +467,11 @@ function rankAtCutoff(values, w, h, cutoff) {
   const ink = values.map(value => Number(value < cutoff));
   const rank = cornerBand(ink,w,48,0,1,w - 1);
   if (rank.start < 1 || rank.start > 23 || rank.left > 25 || rank.right >= w - 2 ||
-      rank.height < 9 || rank.height > 31 || rank.width < 4 || rank.width / rank.height > 1.55) return null;
+      rank.height < 9 || rank.height > 31 || rank.width < 4 || rank.width / rank.height > 2.1) return null;
   const glyph = rasterGlyph(ink,w,rank.left,rank.start,rank.width,rank.height);
   const match = matchRank(glyph);
-  if (match.score > .34 || match.margin < .035) return null;
+  if (match.score > .34 || match.margin < .035 ||
+      (rank.width / rank.height > 1.55 && match.rank !== "10")) return null;
 
   // Read the next ink band only in the narrow column under the rank.
   // A suit in this position helps confirm that the first glyph is the corner index.
@@ -437,20 +489,25 @@ function rankAtCutoff(values, w, h, cutoff) {
   return match.score <= .215 && match.margin >= .055 ? match : null;
 }
 
-function readCard(gray, corners) {
+function readCard(gray, corners, size = SIZE) {
+  const shortEdge = Math.min(
+    Math.hypot(corners[0].x-corners[1].x,corners[0].y-corners[1].y),
+    Math.hypot(corners[2].x-corners[3].x,corners[2].y-corners[3].y));
   const map = projection(corners);
-  const topReadings = readCorner(gray,map,false);
-  const bottomReadings = readCorner(gray,map,true);
+  const smallRank = shortEdge < 86;
+  const topReadings = readCorner(gray,map,false,size,smallRank);
+  const bottomReadings = readCorner(gray,map,true,size,smallRank);
   const first = selectCorner(topReadings);
   const second = selectCorner(bottomReadings);
   if (first && second && first.rank !== second.rank && lookalike(first.rank) !== second.rank) return null;
   const match = selectCorner([...topReadings,...bottomReadings]);
   if (!match || ((!first || !second) && match.score > .19)) return null;
   const twoCorners = first?.rank === match.rank && second?.rank === match.rank;
+  if (shortEdge < 65 && !twoCorners) return null;
   const evidence = twoCorners && Math.max(first.score,second.score) <= .17 ? 3 :
     (match.score <= .16 ? 1.3 : .6);
   if ("JQK".includes(match.rank)) return evidence === 3 ? {face:true,evidence} : null;
-  return {corners, rank: match.rank === "A" ? 1 : Number(match.rank), evidence};
+  return {corners, rank: match.rank === "A" ? 1 : Number(match.rank), evidence, shortEdge};
 }
 
 
@@ -1069,14 +1126,25 @@ function indexDetection(gray, threshold) {
 const ordinaryGray = new Uint8Array(SIZE * SIZE);
 const reversedGray = new Uint8Array(SIZE * SIZE);
 let gray = ordinaryGray;
-const scanHints = [];
-let preferredPolarity = 0, lastFailedAlternate = null;
+const normalScan = {size:SIZE, ordinary:ordinaryGray, reversed:reversedGray, seen:visited, work:queue, hints:[]};
+let detailScan;
 
-function sceneSample(gray) {
+function getScanBuffers(size) {
+  if (size === SIZE) return normalScan;
+  if (!detailScan) {
+    const pixels = size * size;
+    detailScan = {size, ordinary:new Uint8Array(pixels), reversed:new Uint8Array(pixels),
+      seen:new Uint8Array(pixels), work:new Int32Array(pixels), hints:[]};
+  }
+  return detailScan;
+}
+let preferredPolarity = 0;
+
+function sceneSample(gray, size) {
   const thumbnail = new Uint8Array(24*24);
   for (let y = 0; y < 24; y++) {
-    const row = Math.floor((y + .5) * SIZE / 24) * SIZE;
-    for (let x = 0; x < 24; x++) thumbnail[y * 24 + x] = gray[row + Math.floor((x + .5) * SIZE / 24)];
+    const row = Math.floor((y + .5) * size / 24) * size;
+    for (let x = 0; x < 24; x++) thumbnail[y * 24 + x] = gray[row + Math.floor((x + .5) * size / 24)];
   }
   return thumbnail;
 }
@@ -1119,13 +1187,13 @@ function outlineReading(outlines, corners, result, cutoff) {
   }
 }
 
-function shadowThresholds(gray, threshold, darkSurface) {
-  const side = SIZE / 2;
+function shadowThresholds(gray, threshold, darkSurface, size) {
+  const side = size / 2;
   const histograms = Array.from({length:4},()=>new Uint32Array(256));
-  for (let y = 0; y < SIZE; y++) {
-    const row = y * SIZE;
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
     const bottom = y >= side ? 2 : 0;
-    for (let x = 0; x < SIZE; x++) histograms[bottom + Number(x>=side)][gray[row+x]]++;
+    for (let x = 0; x < size; x++) histograms[bottom + Number(x>=side)][gray[row+x]]++;
   }
   const levels = histograms.map(hist=>otsuThreshold(hist,side*side).threshold)
     .filter(value=>Math.abs(value-threshold)>=15);
@@ -1196,61 +1264,64 @@ function otsuThreshold(hist,pixelCount) {
 
 
 
-function scanImage(rgba) {
+function scanImage(rgba, size = SIZE) {
+  const buffers = getScanBuffers(size);
+  const {ordinary,reversed} = buffers;
   const ordinaryHist = new Uint32Array(256);
   for (let i = 0, p = 0; i < rgba.length; i += 4, p++) {
     const value = (rgba[i] * 54 + rgba[i + 1] * 183 + rgba[i + 2] * 19) >> 8;
-    ordinaryGray[p] = value;
+    ordinary[p] = value;
     ordinaryHist[value]++;
   }
-  const scene = sceneSample(ordinaryGray);
+  const scene = sceneSample(ordinary,size);
   function scanPolarity(polarity) {
     if (!polarity) {
-      gray = ordinaryGray;
-      return scanGray(ordinaryHist,scene,polarity);
+      gray = ordinary;
+      return scanGray(ordinaryHist,scene,polarity,buffers);
     }
     // Light print on a dark card becomes the same input as dark print on white.
 
     const inverseHist = new Uint32Array(256);
-    for (let p = 0,i = 0; p < ordinaryGray.length; p++, i += 4) {
-      const luminance = ordinaryGray[p];
+    for (let p = 0,i = 0; p < ordinary.length; p++, i += 4) {
+      const luminance = ordinary[p];
       const peak = Math.max(rgba[i],rgba[i+1],rgba[i+2]);
       // A saturated red or gold marking can be more distinct from black
       // in its strongest channel than in grayscale alone.
       const value = 255 - luminance - Math.min(35,Math.round((peak-luminance)*.42));
-      reversedGray[p] = value;
+      reversed[p] = value;
       inverseHist[value]++;
     }
-    gray = reversedGray;
-    return scanGray(inverseHist,scene,polarity);
+    gray = reversed;
+    return scanGray(inverseHist,scene,polarity,buffers);
 
   }
   try {
     const primary = scanPolarity(preferredPolarity);
     if (primary.complete) {
-      lastFailedAlternate = null;
+      buffers.lastFailedAlternate = null;
       return primary;
     }
 
     // In a stationary scene without four readable cards, avoid running the
     // slower second pass on every frame. A new scene retries it immediately.
     const now = performance.now();
-    if (lastFailedAlternate && now - lastFailedAlternate.time < 310 &&
-        sameScene(scene,lastFailedAlternate.scene)) return primary;
+    if (buffers.lastFailedAlternate && now - buffers.lastFailedAlternate.time < 310 &&
+        sameScene(scene,buffers.lastFailedAlternate.scene)) return primary;
     const alternative = scanPolarity(1-preferredPolarity);
     if (alternative.complete) {
       preferredPolarity = 1-preferredPolarity;
-      lastFailedAlternate = null;
+      buffers.lastFailedAlternate = null;
       return alternative;
     }
-    lastFailedAlternate = {time:now,scene};
+    buffers.lastFailedAlternate = {time:now,scene};
     return alternative.found.length > primary.found.length ? alternative : primary;
   } finally {
     gray = ordinaryGray;
   }
 }
 
-function scanGray(hist, scene, polarity) {
+function scanGray(hist, scene, polarity, buffers) {
+  const {size,seen,work,hints:scanHints} = buffers;
   const hint = scanHints[polarity];
   const previous = hint && sameScene(scene,hint.scene) ? hint : null;
   if (previous?.type === "index") {
@@ -1271,11 +1342,11 @@ function scanGray(hist, scene, polarity) {
     const value = Math.min(darkSurface ? 253 : 243,Math.max(78,cutoff));
     if (visitedThresholds.has(value)) return null;
     visitedThresholds.add(value);
-    const candidates = findCards(gray,value);
+    const candidates = findCards(gray,value,size,seen,work);
     const found = [];
     for (const corners of candidates) {
-      const cornerKey = corners.map(({x,y})=>y * SIZE + x).join(",");
-      if (!rankCache.has(cornerKey)) rankCache.set(cornerKey,readCard(gray,corners));
+      const cornerKey = corners.map(({x,y})=>x.toFixed(2) + ":" + y.toFixed(2)).join(",");
+      if (!rankCache.has(cornerKey)) rankCache.set(cornerKey,readCard(gray,corners,size));
       const rank = rankCache.get(cornerKey);
       outlineReading(outlines,corners,rank,value);
       if (rank && !rank.face) found.push(rank);
@@ -1302,7 +1373,7 @@ function scanGray(hist, scene, polarity) {
   }
   // Separated cards in shade and bright light may emerge at different cutoffs.
   if ((outlines.length >= 2 && outlines.length <= 5) || (darkSurface && outlines.length <= 5)) {
-    for (const cutoff of shadowThresholds(gray,threshold,darkSurface)) {
+    for (const cutoff of shadowThresholds(gray,threshold,darkSurface,size)) {
       const hand = outlinePass(cutoff);
       if (hand) return hand;
     }
@@ -1316,6 +1387,7 @@ function scanGray(hist, scene, polarity) {
       [...card.votes.values()].every(vote=>vote.weight <= card.faceWeight))) {
     return {found:most,complete:false};
   }
+  if (size !== SIZE) return {found:most,complete:false};
   const partial = indexDetection(gray, threshold);
   if (partial.hint) scanHints[polarity] = {type:"index",...partial.hint,scene,key:rankKey(partial.found)};
   return partial.complete || partial.found.length > most.length ? partial : {found: most, complete: false};
@@ -1489,6 +1561,8 @@ function releaseScanner() {
   pendingFrame = false;
   previousFrameTime = -1;
   lastCaptureAt = -Infinity;
+  preferDetail = false;
+  retryDetailAt = 0;
 }
 
 function makeScannerWorker() {
@@ -1497,8 +1571,8 @@ function makeScannerWorker() {
   try {
     const source = document.querySelector("#card-detector").textContent + `
       self.onmessage = ({data}) => {
-        const result = scanImage(new Uint8ClampedArray(data.bytes));
-        self.postMessage({generation:data.generation, result});
+        const result = scanImage(new Uint8ClampedArray(data.bytes),data.size);
+        self.postMessage({generation:data.generation, size:data.size, result});
       };
     `;
     workerURL = URL.createObjectURL(new Blob([source], {type:"text/javascript"}));
@@ -1507,7 +1581,7 @@ function makeScannerWorker() {
       if (worker !== scannerWorker) return;
       pendingFrame = false;
       if (data.generation === generation && camera.classList.contains("live")) {
-        acceptScan(data.result);
+        processScan(data.result,data.size);
         scan();
       }
     };
@@ -1525,6 +1599,33 @@ function makeScannerWorker() {
   }
 }
 
+
+let preferDetail = false, retryDetailAt = 0;
+let detailPixels;
+
+function processScan(result, size) {
+  if (size === DETAIL_SIZE) {
+    preferDetail = result.complete && result.found.some(card=>card.shortEdge < 100);
+    if (!preferDetail) retryDetailAt = performance.now() + (result.found.length >= 2 ? 180 : 420);
+  } else {
+    const detailAvailable = Math.min(video.videoWidth,video.videoHeight) >= 800;
+    const needsDetail = detailAvailable && result.complete && result.found.some(card=>card.shortEdge < 44);
+    preferDetail = detailAvailable && (needsDetail || !result.complete) && performance.now() >= retryDetailAt;
+    if (needsDetail) return;
+  }
+  acceptScan(result);
+}
+
+function cameraPixels(size) {
+  if (size === SIZE) return pixels;
+  if (!detailPixels) {
+    const detailFrame = document.createElement("canvas");
+    detailFrame.width = detailFrame.height = DETAIL_SIZE;
+    detailPixels = detailFrame.getContext("2d", {willReadFrequently:true});
+  }
+  return detailPixels;
+}
+
 function scan() {
   if (!stream || !camera.classList.contains("live") || video.readyState < 2 || video.paused) return;
   const now = performance.now();
@@ -1533,15 +1634,17 @@ function scan() {
   if (!side) return;
   previousFrameTime = video.currentTime;
   lastCaptureAt = now;
-  pixels.drawImage(video, (video.videoWidth - side) / 2, (video.videoHeight - side) / 2,
-    side, side, 0, 0, SIZE, SIZE);
-  const rgba = pixels.getImageData(0, 0, SIZE, SIZE).data;
+  const size = preferDetail && side >= 800 ? DETAIL_SIZE : SIZE;
+  const target = cameraPixels(size);
+  target.drawImage(video, (video.videoWidth - side) / 2, (video.videoHeight - side) / 2,
+    side, side, 0, 0, size, size);
+  const rgba = target.getImageData(0, 0, size, size).data;
   scannerWorker ??= makeScannerWorker();
   if (scannerWorker) {
     pendingFrame = true;
-    scannerWorker.postMessage({bytes:rgba.buffer, generation}, [rgba.buffer]);
+    scannerWorker.postMessage({bytes:rgba.buffer, generation, size}, [rgba.buffer]);
   } else {
-    acceptScan(scanImage(rgba));
+    processScan(scanImage(rgba,size),size);
   }
 }
 
@@ -1570,7 +1673,7 @@ async function startCamera() {
   setStatus("");
   try {
     const next = await navigator.mediaDevices.getUserMedia({
-      audio: false, video: {facingMode: {ideal: "environment"}, width: {ideal: 1280}, height: {ideal: 960}}
+      audio: false, video: {facingMode: {ideal: "environment"}, width: {ideal: 1920}, height: {ideal: 1440}}
     });
     if (request !== generation) { next.getTracks().forEach(track => track.stop()); return; }
     stream = next;
@@ -1587,7 +1690,7 @@ async function startCamera() {
     track.addEventListener("unmute", () => {
       if (request !== generation) return;
       camera.classList.add("live");
-      setStatus(scanStatus());
+      setStatus("");
     });
     video.srcObject = stream;
     await video.play();
