@@ -1,0 +1,1619 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f4f4f4">
+<title>Game 24</title>
+<style>
+:root{color-scheme:light;font:100%/1.5 system-ui,sans-serif;--line:#cecece;--text:#202020;--muted:#626262;--accent:#363636}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f4f4;color:var(--text)}
+main{width:min(100% - 2rem,32rem);margin:auto;padding:clamp(1.5rem,5vw,2.75rem) 0 2rem}
+header{display:grid;place-items:center;margin-bottom:1rem}
+h1,h2,p{margin:0}
+.mark{display:grid;place-items:center;width:3.2rem;aspect-ratio:1;border-radius:.9rem;background:#363636;color:#fff;font-size:1.38rem;font-weight:850;transform:rotate(-6deg)}
+.camera{display:grid;place-items:center;position:relative;isolation:isolate;aspect-ratio:1;overflow:hidden;border:1px solid #b9b9b9;border-radius:1.45rem;background:#e9e9e9}
+.camera:not(.live){background:repeating-linear-gradient(135deg,#f8f8f8 0 14px,#f0f0f0 14px 28px)}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.frame{pointer-events:none}
+.camera:not(.live) :is(video,.frame){visibility:hidden}
+.camera.active .placeholder button,.camera.live .placeholder,.camera:not(.active) #close{display:none}
+#close{position:absolute;top:.25rem;right:.25rem;display:grid;place-items:center;width:2.75rem;height:2.75rem;padding:0;border:0;background:transparent;color:#fff;z-index:1}
+#close svg{width:1rem;height:1rem;filter:drop-shadow(0 0 2px #222) drop-shadow(0 1px 2px #222)}
+.placeholder button{margin-top:1rem;min-height:3.5rem;padding:.68rem 1.42rem;font-size:1.15rem}
+.placeholder{padding:1rem 1.5rem;text-align:center;font-weight:650}
+.placeholder svg{display:block;width:clamp(5.75rem,27vw,8rem);height:clamp(5.75rem,27vw,8rem);margin:0 auto;color:#919191}
+.frame{position:absolute;inset:.85rem;border:1px dashed #fff6;border-radius:.9rem}
+#status{color:var(--muted);font-size:.9rem;margin-top:.3rem}
+#status:empty{margin:0}
+button{font:inherit;cursor:pointer;min-height:2.75rem;border:1px solid transparent;padding:.45rem .9rem;border-radius:.7rem;font-weight:700;background:var(--accent);color:white}
+button:disabled{opacity:.65;cursor:progress}
+button:focus-visible{outline:2px solid #606060;outline-offset:3px}
+section{margin-top:.65rem;border:1px solid var(--line);border-radius:1.1rem;background:#fff;padding:1rem clamp(.95rem,4vw,1.25rem)}
+.result-head{display:flex;align-items:center;justify-content:space-between;gap:.65rem;flex-wrap:wrap;margin-bottom:.65rem}
+h2{display:flex;align-items:baseline;gap:.5rem;font-size:1.2rem;letter-spacing:-.02em}
+#solution-count{color:#737373;font-size:.9rem;font-weight:500}
+#cards{display:flex;gap:.3rem}
+.rank{width:2.25rem;min-height:2.4rem;padding:0;text-align:center;background:#ededed;color:var(--text);border:1px solid var(--line);border-radius:.38rem;font:700 1rem/1 system-ui,sans-serif}
+.rank:hover{border-color:#8e8e8e}
+.rank:focus-visible{outline:2px solid #606060;outline-offset:2px}
+.rank[aria-invalid=true]{border-color:#a53939}
+ul{list-style:none;padding:0;margin:.5rem 0 0;text-align:center}
+ul:empty{display:none}
+li{padding:.25rem 0;font:600 clamp(.95rem,4.8vw,1.2rem)/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+li:last-child{padding-bottom:.08rem}
+li.no-solution{color:var(--text);font-size:1.3rem;font-weight:700;text-align:center}
+li span{color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<header><h1 class="mark" aria-label="Game 24">24</h1></header>
+<div id="camera" class="camera" aria-label="Camera preview">
+  <video id="video" autoplay muted playsinline aria-label="Live camera feed"></video>
+  <div class="frame" aria-hidden="true"></div>
+  <div class="placeholder">
+    <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M26 12h8a6 6 0 016 6v13M14 13l3-5h9l3 4M8 16a6 6 0 00-2 5v12a6 6 0 006 6h22M29 22a6 6 0 00-7-3m-3 4a6 6 0 007 7M6 7l36 35"/></svg>
+    <button id="toggle" type="button">Start camera</button>
+  </div>
+  <button id="close" type="button" aria-label="Turn off camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+</div>
+<section aria-labelledby="solutions-heading">
+  <div class="result-head"><h2 id="solutions-heading">Solutions<span id="solution-count"></span></h2><div id="cards" role="group" aria-label="Card ranks. Select a rank to edit."></div></div>
+  <p id="status" role="status"></p>
+  <ul id="solutions" aria-label="Expressions that make 24"></ul>
+</section>
+</main>
+<script>
+"use strict";
+
+const displayOperator = {"+": "+", "-": "−", "*": "×", "/": "÷"};
+const precedence = {"+": 1, "-": 1, "*": 2, "/": 2};
+const operations = Object.keys(precedence);
+
+function solve24(ranks) {
+  // Four leaves keep all numerators, denominators and coefficients within exact JS integers.
+  function join(left, right, op) {
+    if (op === "/" && right.n === 0) return null;
+    let n, d;
+    if (op === "+" || op === "-") {
+      n = left.n * right.d + (op === "+" ? 1 : -1) * right.n * left.d;
+      d = left.d * right.d;
+    } else if (op === "*") {
+      n = left.n * right.n;
+      d = left.d * right.d;
+    } else {
+      n = left.n * right.d;
+      d = left.d * right.n;
+    }
+    return {n, d, op, left, right};
+  }
+
+  // Ordered subset partitions cover all five tree shapes and all leaf orders.
+  const expressions = Array.from({length: 16}, () => []);
+  ranks.forEach((n, i) => { expressions[1 << i] = [{n, d: 1}]; });
+  for (let mask = 1; mask < 16; mask++) {
+    if (expressions[mask].length) continue;
+    for (let subset = (mask - 1) & mask; subset; subset = (subset - 1) & mask) {
+      for (const left of expressions[subset]) {
+        for (const right of expressions[mask ^ subset]) {
+          for (const op of operations) {
+            const node = join(left, right, op);
+            if (node && (mask !== 15 || node.n === 24 * node.d)) expressions[mask].push(node);
+          }
+        }
+      }
+    }
+  }
+
+  function format(node) {
+    if (!node.op) return String(node.n);
+    const {left, right, op} = node;
+    const level = precedence[op];
+    const l = format(left), r = format(right);
+    const parenRight = precedence[right.op] < level ||
+      (precedence[right.op] === level && (op === "-" || op === "/" ||
+        (op === "+" && right.op === "-") || (op === "*" && right.op === "/")));
+    return (precedence[left.op] < level ? "(" + l + ")" : l) + " " + displayOperator[op] + " " +
+      (parenRight ? "(" + r + ")" : r);
+  }
+
+  // Repeated ranks share a variable. Base 9 allows up to eight copies of
+  // any variable in the cross-products used to compare rational functions.
+  const variable = new Map([...new Set(ranks)].map((rank, i) => [rank, 9 ** i]));
+  const one = new Map([[0, 1]]);
+  function add(a, b, sign = 1) {
+    const result = new Map(a);
+    for (const [key, value] of b) {
+      const sum = (result.get(key) || 0) + sign * value;
+      if (sum) result.set(key, sum);
+      else result.delete(key);
+    }
+    return result;
+  }
+  function multiply(a, b) {
+    const result = new Map();
+    for (const [ka, va] of a) {
+      for (const [kb, vb] of b) {
+        const key = ka + kb;
+        const sum = (result.get(key) || 0) + va * vb;
+        if (sum) result.set(key, sum);
+        else result.delete(key);
+      }
+    }
+    return result;
+  }
+  function symbolic(node) {
+    if (!node.op) return [new Map([[variable.get(node.n), 1]]), one];
+    const [a, b] = symbolic(node.left), [c, d] = symbolic(node.right);
+    if (node.op === "*") return [multiply(a, c), multiply(b, d)];
+    if (node.op === "/") return [multiply(a, d), multiply(b, c)];
+    return [add(multiply(a, d), multiply(b, c), node.op === "+" ? 1 : -1), multiply(b, d)];
+  }
+
+  const unique = [];
+  const seen = new Set();
+  for (const node of expressions[15]) {
+    const expression = format(node);
+    if (seen.has(expression)) continue;
+    seen.add(expression);
+    const [num, den] = symbolic(node);
+    const equivalent = unique.find(result =>
+      add(multiply(num, result.den), multiply(result.num, den), -1).size === 0);
+    if (!equivalent) unique.push({num, den, expression});
+    else if (expression.length < equivalent.expression.length ||
+      (expression.length === equivalent.expression.length && expression < equivalent.expression)) {
+      equivalent.expression = expression;
+    }
+  }
+  return unique.map(result => result.expression).sort();
+}
+
+</script>
+<script id="card-detector">
+"use strict";
+const SIZE = 640;
+const CARD_W = 144, CARD_H = 204;
+const GLYPH_W = 18, GLYPH_H = 24;
+
+function bitCount(value) {
+  let count = 0;
+  while (value) {
+    value &= value - 1;
+    count++;
+  }
+  return count;
+}
+let differentPixels = (a, b) => bitCount(a ^ b);
+try {
+  // (func (export "distance") (param i32 i32) (result i32)
+  //   local.get 0 local.get 1 i32.xor i32.popcnt)
+  const bytes = new Uint8Array([
+    0,97,115,109,1,0,0,0, 1,7,1,96,2,127,127,1,127, 3,2,1,0,
+    7,12,1,8,100,105,115,116,97,110,99,101,0,0, 10,10,1,8,0,32,0,32,1,115,105,11
+  ]);
+  differentPixels = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.distance;
+} catch {
+  // The JavaScript fallback also supports browsers that restrict WASM.
+}
+
+function rasterGlyph(ink, stride, x0, y0, width, height) {
+  const rows = new Uint32Array(GLYPH_H);
+  let pixels = 0;
+  for (let y = 0; y < GLYPH_H; y++) {
+    const row = (y0 + Math.floor((y + .5) * height / GLYPH_H)) * stride;
+    for (let x = 0; x < GLYPH_W; x++) {
+      if (ink[row + x0 + Math.floor((x + .5) * width / GLYPH_W)]) rows[y] |= 1 << x;
+    }
+    pixels += differentPixels(rows[y], 0);
+  }
+  return {rows, pixels, ratio: width / height};
+}
+
+function convexHull(points) {
+  points.sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  function half(sequence) {
+    const result = [];
+    for (const p of sequence) {
+      while (result.length > 1 && cross(result.at(-2), result.at(-1), p) <= 0) result.pop();
+      result.push(p);
+    }
+    return result.slice(0, -1);
+  }
+  return half(points).concat(half(points.reverse()));
+}
+
+function quadrilateral(boundary, count) {
+  const hull = convexHull(boundary);
+  if (hull.length < 4) return null;
+  // Remove corner candidates that contribute the least area until four remain.
+  while (hull.length > 4) {
+    let least = Infinity, discard = 0;
+    for (let i = 0; i < hull.length; i++) {
+      const a = hull[(i + hull.length - 1) % hull.length], b = hull[i], c = hull[(i + 1) % hull.length];
+      const area = Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+      if (area < least) { least = area; discard = i; }
+    }
+    hull.splice(discard, 1);
+  }
+  const edges = hull.map((p, i) => {
+    const q = hull[(i + 1) % 4];
+    return {x: q.x - p.x, y: q.y - p.y, length: Math.hypot(q.x - p.x, q.y - p.y)};
+  });
+  const area = Math.abs(hull.reduce((sum, p, i) => {
+    const q = hull[(i + 1) % 4];
+    return sum + p.x * q.y - p.y * q.x;
+  }, 0)) / 2;
+  if (count < area * .69 || count > area * 1.19 || edges.some(e => e.length < 45)) return null;
+  if (edges.some((e, i) => {
+    const q = edges[(i + 1) % 4];
+    const opposite = edges[(i + 2) % 4];
+    return Math.abs(e.x * q.x + e.y * q.y) > .67 * e.length * q.length ||
+      e.length < opposite.length * .51;
+  })) return null;
+  const pair1 = edges[0].length + edges[2].length, pair2 = edges[1].length + edges[3].length;
+  const ratio = Math.min(pair1, pair2) / Math.max(pair1, pair2);
+  if (ratio < .42 || ratio > .89) return null;
+  if (pair1 > pair2) hull.push(hull.shift());
+  return hull;
+}
+
+const visited = new Uint8Array(SIZE * SIZE);
+const queue = new Int32Array(SIZE * SIZE);
+function findCards(gray, threshold) {
+  visited.fill(0);
+  const cards = [];
+  for (let start = 0; start < gray.length; start++) {
+    if (visited[start] || gray[start] < threshold) continue;
+    visited[start] = 1;
+    queue[0] = start;
+    let head = 0, tail = 1, clipped = false;
+    const outline = [];
+    while (head < tail) {
+      const index = queue[head++];
+      const x = index % SIZE, y = Math.floor(index / SIZE);
+      if (x === 0 || y === 0 || x === SIZE - 1 || y === SIZE - 1) clipped = true;
+      const left = x ? index - 1 : -1, right = x < SIZE - 1 ? index + 1 : -1;
+      const up = y ? index - SIZE : -1, down = y < SIZE - 1 ? index + SIZE : -1;
+      let boundary = false;
+      for (let direction = 0; direction < 4; direction++) {
+        const neighbor = direction === 0 ? left : direction === 1 ? right : direction === 2 ? up : down;
+        if (neighbor < 0 || gray[neighbor] < threshold) boundary = true;
+        else if (!visited[neighbor]) {
+          visited[neighbor] = 1;
+          queue[tail++] = neighbor;
+        }
+      }
+      if (boundary && !clipped) outline.push({x, y});
+    }
+    if (!clipped && tail >= 3700 && tail <= gray.length * .31) {
+      const corners = quadrilateral(outline, tail);
+      if (corners) cards.push(corners);
+    }
+  }
+  return cards;
+}
+
+function projection([a, b, c, d]) {
+  // Map the unit square into the camera quadrilateral with a homography.
+  const x1 = b.x - c.x, x2 = d.x - c.x, x3 = a.x - b.x + c.x - d.x;
+  const y1 = b.y - c.y, y2 = d.y - c.y, y3 = a.y - b.y + c.y - d.y;
+  const det = x1 * y2 - x2 * y1;
+  const g = (x3 * y2 - x2 * y3) / det, h = (x1 * y3 - x3 * y1) / det;
+  const bx = b.x - a.x + g * b.x, by = b.y - a.y + g * b.y;
+  const dx = d.x - a.x + h * d.x, dy = d.y - a.y + h * d.y;
+  return (u, v) => {
+    const z = 1 + g * u + h * v;
+    return [(a.x + bx * u + dx * v) / z, (a.y + by * u + dy * v) / z];
+  };
+}
+
+
+function cornerBand(ink, width, height, from, columnStart, columnEnd) {
+  let start = -1, end = -1, left = width, right = 0;
+  for (let y = from; y < height; y++) {
+    let count = 0, l = width, r = 0;
+    for (let x = columnStart; x < columnEnd; x++) {
+      if (ink[y * width + x]) { count++; l = Math.min(l, x); r = x; }
+    }
+    if (count < 2) {
+      if (start !== -1 && y > end + 1) {
+        if (end - start >= 6) break;
+        start = -1; left = width; right = 0;
+      }
+      continue;
+    }
+    if (start === -1) start = y;
+    end = y;
+    left = Math.min(left, l);
+    right = Math.max(right, r);
+  }
+  return {start,end,left,right,width:right - left + 1,height:end - start + 1};
+}
+
+
+function lookalike(rank) {
+  return {"3":"5","5":"3","8":"10","10":"8"}[rank];
+}
+
+function readCorner(gray, map, reverse) {
+  const w = 48, h = 56;
+  const values = new Uint8Array(w * h);
+  const nearest = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const u = (x + 2) / CARD_W, v = (y + 2) / CARD_H;
+      const [sx,sy] = map(reverse ? 1 - u : u, reverse ? 1 - v : v);
+      const ix = Math.floor(sx), iy = Math.floor(sy);
+      if (ix < 0 || iy < 0 || ix >= SIZE - 1 || iy >= SIZE - 1) continue;
+      const p = iy * SIZE + ix, fx = sx - ix, fy = sy - iy;
+      // Interpolation retains thin strokes when the card falls between camera pixels.
+      const top = gray[p] * (1 - fx) + gray[p + 1] * fx;
+      const bottom = gray[p + SIZE] * (1 - fx) + gray[p + SIZE + 1] * fx;
+      const offset = y * w + x;
+      values[offset] = Math.round(top * (1 - fy) + bottom * fy);
+      nearest[offset] = gray[p + Number(fx >= .5) + SIZE * Number(fy >= .5)];
+    }
+  }
+
+  const primary = readStandardCorner(nearest,w,h);
+  if (primary && !lookalike(primary.rank)) return [primary];
+
+  const sorted = values.slice().sort();
+  const white = sorted[Math.floor(sorted.length * .8)];
+  const dark = sorted[Math.floor(sorted.length * .035)];
+  if (white - dark < 38) return primary ? [primary] : [];
+  const readings = [];
+  const levels = new Set([.37,.51,.63].map(fraction =>
+    Math.round(white - Math.max(33,(white - dark) * fraction))));
+  for (const cutoff of levels) {
+    const match = rankAtCutoff(values,w,h,cutoff);
+    if (match && lookalike(match.rank) &&
+        (!primary || match.rank === primary.rank || match.rank === lookalike(primary.rank))) readings.push(match);
+  }
+
+  // A different crop can reveal a thin stroke. Require the alternate
+  // rank to agree at two distinct contrast levels before adopting it.
+  const winner = selectCorner(readings);
+  if (winner && readings.filter(reading=>reading.rank===winner.rank).length >= 2) {
+    return readings.filter(reading=>reading.rank===winner.rank);
+  }
+  return primary ? [primary] : [];
+}
+
+function readStandardCorner(values,w,h) {
+  const sorted = values.slice().sort();
+  const white = sorted[Math.floor(sorted.length * .8)];
+  for (const percentile of [.07,.035]) {
+    const dark = sorted[Math.floor(sorted.length * percentile)];
+    if (white - dark < 38) continue;
+    const match = rankAtCutoff(values,w,h,white - Math.max(37,(white - dark) * .51));
+    if (match) return match;
+  }
+  return null;
+}
+
+function selectCorner(readings) {
+  const votes = new Map();
+  for (const reading of readings) {
+    const previous = votes.get(reading.rank);
+    const weight = 1 + Math.max(0,.19-reading.score) * 2;
+    votes.set(reading.rank,{...reading,
+      weight:(previous?.weight || 0) + weight,
+      score:Math.min(previous?.score ?? 1,reading.score)});
+  }
+  const [best, second] = [...votes.values()].sort((a,b)=>b.weight-a.weight);
+  if (second) {
+    const requiredLead = lookalike(best.rank) === second.rank ? .8 : 1.4;
+    if (best.weight - second.weight < requiredLead) return null;
+  }
+  return best;
+}
+
+function rankAtCutoff(values, w, h, cutoff) {
+  const ink = values.map(value => Number(value < cutoff));
+  const rank = cornerBand(ink,w,48,0,1,w - 1);
+  if (rank.start < 1 || rank.start > 23 || rank.left > 25 || rank.right >= w - 2 ||
+      rank.height < 9 || rank.height > 31 || rank.width < 4 || rank.width / rank.height > 1.55) return null;
+  const glyph = rasterGlyph(ink,w,rank.left,rank.start,rank.width,rank.height);
+  const match = matchRank(glyph);
+  if (match.score > .34 || match.margin < .035) return null;
+
+  // Read the next ink band only in the narrow column under the rank.
+  // A suit in this position helps confirm that the first glyph is the corner index.
+  const center = rank.left + rank.width / 2;
+  const left = Math.max(1,Math.floor(center - rank.height * .68));
+  const right = Math.min(w - 1,Math.ceil(center + rank.height * .68));
+  const suit = cornerBand(ink,w,h,rank.end + 2,left,right);
+  const gap = suit.start - rank.end;
+  if (gap >= 2 && gap <= rank.height * .85 && suit.height >= 6 && suit.height <= rank.height * .98 &&
+      suit.left > left && suit.right < right - 1) {
+    const emblem = rasterGlyph(ink,w,suit.left,suit.start,suit.width,suit.height);
+    if (suitSilhouette(emblem) <= .36) return match;
+  }
+  // A border or partial crop can obscure the emblem. Require a clearer rank in that case.
+  return match.score <= .215 && match.margin >= .055 ? match : null;
+}
+
+function readCard(gray, corners) {
+  const map = projection(corners);
+  const topReadings = readCorner(gray,map,false);
+  const bottomReadings = readCorner(gray,map,true);
+  const first = selectCorner(topReadings);
+  const second = selectCorner(bottomReadings);
+  if (first && second && first.rank !== second.rank && lookalike(first.rank) !== second.rank) return null;
+  const match = selectCorner([...topReadings,...bottomReadings]);
+  if (!match || ((!first || !second) && match.score > .19)) return null;
+  const twoCorners = first?.rank === match.rank && second?.rank === match.rank;
+  const evidence = twoCorners && Math.max(first.score,second.score) <= .17 ? 3 :
+    (match.score <= .16 ? 1.3 : .6);
+  if ("JQK".includes(match.rank)) return evidence === 3 ? {face:true,evidence} : null;
+  return {corners, rank: match.rank === "A" ? 1 : Number(match.rank), evidence};
+}
+
+
+const suitTemplates = [[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,261631,260862,129660,512,768,1792,1920,8128,65532],227,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,32752,16368,8160,8160,4032,1920,1920,768,768,768,0],256,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,262143,260862,129660,512,768,1792,1920,8128,65532],228,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,16368,16368,8160,8160,4032,1920,1920,768,768,768,0],255,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,261631,260862,129660,512,768,1792,1920,8128,65532],227,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,32752,16368,8160,8160,4032,1920,1920,768,768,768,0],256,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,261631,260862,129660,512,768,1792,1920,8128,65532],227,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,32752,16368,8160,8160,4032,1920,1920,768,768,768,0],256,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,261631,260862,129660,512,768,1792,1920,8128,65532],227,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,32752,16368,8160,8160,4032,1920,1920,768,768,768,0],256,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,262143,260862,129660,512,768,1792,1920,8128,65532],228,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,16368,16368,8160,8160,4032,1920,1920,768,768,768,0],255,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,261631,260862,129660,512,768,1792,1920,8128,65532],227,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,32752,16368,8160,8160,4032,1920,1920,768,768,768,0],256,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[768,1920,1984,8160,16368,16368,32760,65532,131070,131070,262143,262143,262143,262143,262143,262143,131070,131070,65532,4032,4032,8160,8160,8160],287,0.828],[[28728,64764,130302,131070,262143,262143,262143,262143,262143,262143,262143,262143,131070,131070,65532,65532,32760,32760,16368,8160,4032,1920,1920,768],310,1],[[768,768,1920,4032,8160,8160,16368,32760,32764,65532,131070,262143,262143,131070,65532,32760,16368,16368,8160,4032,4032,1920,768,768],221,0.703],[[1920,4032,8160,16368,16368,16368,16368,32760,131070,131070,262143,262143,262143,262143,262143,131070,131070,65532,1920,4032,4032,8160,8160,8160],278,0.841],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,261631,260862,129660,512,768,1792,1920,8128,65532],227,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,32752,16368,8160,8160,4032,1920,1920,768,768,768,0],256,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[512,512,768,1920,1920,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,262143,129790,62076,768,768,1920,3968,8160,65532],226,0.804],[[63548,130174,130303,261887,262143,262143,262143,131071,131070,131070,65532,65532,32760,16368,16368,8160,8160,4032,1920,1920,896,768,256,0],253,0.885],[[512,768,1920,3968,4032,8160,16368,16368,65532,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,3968,1920,768,512],216,0.745],[[1920,4032,4032,8160,8160,8160,8160,4032,65532,131070,262142,262143,262143,262143,261631,261375,129278,129660,768,768,1920,3968,8160,32760],246,1],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,261631,260862,129660,512,768,1792,1920,8128,65532],227,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,32752,16368,8160,8160,4032,1920,1920,768,768,768,0],256,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,261631,260862,129660,512,768,1792,1920,8128,65532],227,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,32752,16368,8160,8160,4032,1920,1920,768,768,768,0],256,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,261631,260862,129660,512,768,1792,1920,8128,65532],227,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,32752,16368,8160,8160,4032,1920,1920,768,768,768,0],256,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[512,512,768,1920,1920,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,262143,129790,62076,768,768,1920,3968,8160,65532],226,0.804],[[63548,130174,130303,261887,262143,262143,262143,131071,131070,131070,65532,65532,32760,16368,16368,8160,8160,4032,1920,1920,896,768,256,0],253,0.885],[[512,768,1920,3968,4032,8160,16368,16368,65532,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,3968,1920,768,512],216,0.745],[[1920,4032,4032,8160,8160,8160,8160,4032,65532,131070,262142,262143,262143,262143,261631,261375,129278,129660,768,768,1920,3968,8160,32760],246,1],[[512,768,1792,1920,3968,4032,8160,16368,32760,65532,131070,262142,262143,262143,262143,261631,260862,129660,512,768,1792,1920,8128,65532],227,0.82],[[61500,129150,261375,261375,262143,262143,262143,262143,262143,131070,131068,65532,32760,32752,16368,8160,8160,4032,1920,1920,768,768,768,0],256,0.865],[[0,768,1920,1920,4032,8160,16368,16368,32764,65532,131070,262143,262143,131070,65532,65532,16368,16368,8160,4032,1984,1920,768,256],213,0.745],[[1920,4032,4032,8160,8160,8160,8160,8128,61404,131070,262142,262143,262143,262143,262143,261375,130302,129150,768,768,1920,1920,4032,32760],244,1],[[768,768,4032,4032,8160,16368,32760,65532,131070,131070,262143,262143,262143,262143,262143,262143,131070,131070,30648,1920,1920,4032,8160,8160],272,0.836],[[63612,130302,130302,262143,262143,262143,262143,262143,262143,262143,262143,131070,131070,131070,65532,65532,32760,16368,8160,8160,4032,1920,768,768],310,1.02],[[768,768,1920,4032,8160,8160,16368,16376,65532,65532,131070,262143,262143,131070,65532,32764,16368,16368,8160,4064,1984,1920,768,768],222,0.683],[[1920,4032,8160,8160,8176,16368,8160,32760,131070,131070,262143,262143,262143,262143,262143,131070,65532,14256,1920,1920,1984,4032,8160,8160],260,0.85]].map(([rows,pixels,ratio])=>({rows,pixels,ratio}));
+
+function glyphDistance(a, b) {
+  let difference = 0;
+  for (let row = 0; row < GLYPH_H; row++) difference += differentPixels(a.rows[row], b.rows[row]);
+  return difference / (a.pixels + b.pixels) + Math.abs(Math.log(a.ratio / b.ratio)) * .23;
+}
+
+
+function suitSilhouette(glyph) {
+  let score = Infinity;
+  for (const candidate of suitTemplates) score = Math.min(score,glyphDistance(glyph,candidate));
+  return score;
+}
+
+function hasPaperEdge(part, digit, angle) {
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const height = digit.height, width = digit.width;
+  const sample = (x,y) => {
+    const sx = Math.round(part.x + x * cos - y * sin);
+    const sy = Math.round(part.y + x * sin + y * cos);
+    return sx >= 0 && sy >= 0 && sx < SIZE && sy < SIZE ? gray[sy * SIZE + sx] : -1;
+  };
+  // Check short, straight light-to-dark transitions beside the printed index.
+  // This helps distinguish a corner rank from a shape printed in the middle.
+  for (const alongTop of [true,false]) {
+    const pad = Math.max(2, height * .1);
+    const origin = alongTop ? digit.top : digit.left;
+    const center = alongTop ? digit.left + width / 2 : digit.top + height / 2;
+    const span = alongTop ? Math.max(width,height * .55) : height;
+    for (let offset = height * .3; offset <= height * 1.35; offset += pad) {
+      let agree = 0;
+      const edge = origin - offset;
+      for (let j = -2; j <= 2; j++) {
+        const a = center + j * span / 4;
+        const inside = alongTop ? sample(a, edge + pad) : sample(edge + pad, a);
+        const outside = alongTop ? sample(a, edge - pad) : sample(edge - pad, a);
+        if (outside >= 0 && inside - outside >= Math.max(9, inside * .055)) agree++;
+      }
+      if (agree >= 4) return true;
+    }
+  }
+  return false;
+}
+
+// A small quantized neural network trained on synthetic card ranks and non-rank glyphs.
+const rankModel = {"input":435,"hidden":64,"labels":["A","2","3","4","5","6","7","8","9","10","J","Q","K","♠","♥","♦","♣","other"],"a":{"scale":0.011018545366823673,"data":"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"},"b":{"scale":0.011223787441849709,"data":"E7Hk4/LnNRDbS/gBK/XW+gAlFhrwyfgWOBvR8iLcrgr1EQTUJeoFKEn7Eej0uqsh7gLw8QsPAvzpKPDtAggTExIvytkj5hPOB0kFFefaFxjqAQQcGwflKwW2+7XY5bsIAOXEFPY579L25vEA8roA4A3g/xj9KEni7LP/6OADKcwOIPDZ6vTBA/z2Ev3lsAr46fzhD+XAIP/YAjZBrATqx/6ZCg88Lf/+7OMPEiv0DeXS5vkmChgQDdH97tQKGgvvE9zoJBAGGgz94fcT9hvmDCspzicY5uUs4A+zAtLCEh3J58MT08UA4jP3MPLe4fP3+g79IfTI7zABOPHFHAoEK/Lk1gzp+cLWDPYa/BEw2w/3Dh0P+8cY2ATCCycHFSTFvPk+NQHTAMjjKzrvHPP19/L53+DlDcD8KBPNFRsVAtsRGgwJxPj/CfSfBQ0KCLHu6qYS7AUu/P0GBsYOExoa3SgmFfrvFhfB2/wS1iLT7yDK7N4Q/rj90SEzzCoJuRMf+sLoA9jHDBIQJubEFxUnDN/r/AvSMB8f+PgpAP7o8q8PNPIx6vEPDvPRJAvU/9TkGhVF6Rj7Bu3l0vf1JQYvEPso7NPvBReV1PwMDAWy5O8kI+Le4RnVDPkYGTS0EhTo/AP/3vM9KSPQ4xEx/Ajp7Nj3ysvAISge9P/nKwoAFBjo97AqNBDb9BANAe75IQXG+bcE4RLbSvox/9XsHeHeMjne6770/w3C8SP1+RsJw+Ew+/USEhEAEwy93RvQGfEM9xsMqOD95tFE7uUVOu/t6hPhEQ78LwndAfgB+APw9vvi5OT7KPMjz/IpA93qIBL/FxoXQwDi8QW79toN8gkC7QXaKy0Gqx0oFA8SBPHV//K7Hcq1ReQU8Cb9Gu69FCbd0NT82wLr9f4cLAHG9PEQBBggGOyjIP4M/v0ws+EJ6BoHDugeAsb/0Oj4EhkHDxvdQysoDjn75um6Bb3p+y/QISTQwg/uBuP/AuLf2uL6Q8gMzAMO4+IoC90K6xIHrxDIycs9vSYN/OzZGRjfFunZFiIiERcM7tzkHJIY/NDtDRG5Gf4F+xjy5tQa4fDm9wzOKDQCEf8JDw3v0xAdNLEMFqIFJ7+DHisnEgaw1OoZFOrzH1XFHAYSF9MGzTQC6C8J+hnC+78Syx355d/x/hH84NrbuQMdOPAA87chDMED6dLO7QX6sf3WAvLNvwEB9A3HAggl7AL65dkcOR4ADrdG8kH/5O3z09EHLygz2NUREh3qoOnuI9Af4Rj/9tnG/LfvNBH4/PYIiOPR7MDP/x/qA73mzxbFGyn0Ffm+ENnW07W/DL3Qgba/GLDUye/1CxQLseco9w/d0SAjSRoH8NCtGBUE+/GkH/v/qxnY9tIJugQs56vyOPDxwdwJ+vsjmf0dDAcT7tcgCBEryyD4HycP3hlJyRTQ0MTA8unsxUPh7i78HAYTFe0qIA7mEgH/7wIgqvT1Gsrc0Qrw/+fkLCrYDwEe8v4QEBL9yTCpLvom4z8gFOPeKO7PBwslCvj/DP/N"},"ab":[0.19825910031795502,-0.0009714813786558807,-0.05228736996650696,0.22784917056560516,0.43170928955078125,-0.09210546314716339,-0.11148826032876968,-0.2205600142478943,0.26287028193473816,-0.010378138162195683,0.8102313280105591,0.2514476180076599,0.30444374680519104,-0.043694254010915756,-0.08912042528390884,0.03341255709528923,-0.26846280694007874,-0.14510118961334229,-0.060466572642326355,0.13468308746814728,-0.1979728639125824,-0.13500994443893433,-0.003799544181674719,0.28042542934417725,0.04583334922790527,-0.1418960839509964,0.09726361185312271,-0.18643011152744293,-0.06388352066278458,0.4388229548931122,-0.09958948940038681,-0.14631305634975433,-0.009909238666296005,-0.03225238248705864,0.09812316298484802,0.13662418723106384,0.37995970249176025,-0.09239903837442398,0.479816198348999,-0.1359981745481491,-0.07887507975101471,0.12188324332237244,-0.19651100039482117,-0.029613938182592392,0.053998421877622604,-0.11144518107175827,-0.2371862530708313,-0.2725200355052948,0.15100380778312683,0.06703249365091324,0.40343883633613586,0.07268076390028,-0.048433028161525726,0.17593814432621002,-0.12377248704433441,-0.034457698464393616,-0.18511797487735748,0.11453919857740402,-0.07548985630273819,0.24536752700805664,0.031232822686433792,0.22028236091136932,0.7837638854980469,-0.06182830035686493],"bb":[0.0981014147400856,0.18078231811523438,0.14841313660144806,0.0733448788523674,0.19626173377037048,0.3465351462364197,0.13408054411411285,-0.05679396912455559,-0.026507344096899033,0.05841788277029991,0.11410118639469147,0.027382759377360344,0.025925494730472565,-0.24479196965694427,-0.3859700560569763,-0.2899327874183655,-0.3047800362110138,0.04742070287466049]};
+
+function decodeMatrix(data) {
+  return Int8Array.from(atob(data), char => char.charCodeAt(0));
+}
+const hiddenWeights = decodeMatrix(rankModel.a.data);
+const outputWeights = decodeMatrix(rankModel.b.data);
+const hiddenBias = Float32Array.from(rankModel.ab);
+const hiddenState = new Float32Array(rankModel.hidden);
+const foreground = new Uint16Array(GLYPH_W * GLYPH_H);
+const modelPixels = GLYPH_W * GLYPH_H;
+
+for (let j = 0; j < rankModel.hidden; j++) {
+  const row = j * rankModel.input;
+  let sum = hiddenWeights[row + modelPixels + 2];
+  for (let i = 0; i < modelPixels; i++) sum -= hiddenWeights[row + i] * .5;
+  hiddenBias[j] += sum * rankModel.a.scale;
+}
+
+
+const pairChecks = [{"labels":["3","5"],"scale":0.01263782640141765,"weights":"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","hidden":[0.1604910045862198,-0.010989000089466572,0.41204699873924255,0.022328000515699387,0.12816600501537323,0.20557500422000885,-0.007809000089764595,0.19256499409675598,-0.009092000313103199,0.10672800242900848,-0.026799999177455902,0.12484999746084213,0.22352199256420135,0.06453199684619904,0.12298599630594254,0.1996069997549057,0.16697700321674347,0.11635299772024155,0.007872999645769596,0.18531100451946259,0.3732439875602722,0.09986799955368042,0.1978909969329834,-0.03084699995815754],"out":[0.48344698548316956,1.0624020099639893,1.7161459922790527,1.2027970552444458,-0.9882839918136597,0.43876099586486816,-0.4431619942188263,-1.6308380365371704,-0.5793629884719849,0.7218239903450012,-0.5589240193367004,-1.366582989692688,0.5758600234985352,-0.32304099202156067,-0.4030809998512268,0.5481989979743958,-1.7283689975738525,-0.6805089712142944,-0.6924970149993896,0.899482011795044,-1.5398900508880615,0.4026069939136505,0.507099986076355,-0.10862000286579132],"bias":0.08602552115917206},{"labels":["8","10"],"scale":0.011120016180624174,"weights":"8ADwG+wC/ggUEAISBPwE7ggR6QcPExP3A/IB6R3kKPTj3g8CDBb4Agga9eoZAvcSC+4o9/j6FesH/QohDgkI//ntCBITHf7v7Or4/hYEEv7s5fD6/AUGCRf48ReFCuJk8QieBB/0qROd6CQgtfKZyxwLyQ8Q5tgz6QoFucEbNtYP3LgaIa0Wx/fsZ4EfxRPU5v8eK/X9F08uGtj7vCkNBRv6+/vn+AES/PP6+Oj76wQIDB0BFwQb7BQG8+YK5OQCCxkh6/sN6PcN/QX4PwcL6f71AAoLxv715wcD7fj76g0NFNwD+QH9EwT37fjxDQIJAgP9DBgeAfEJ6PkQ+w4RDhb6BQYs/P369fP9Dgn5BP8S/eAdCvcJ9xP7/wDt+P0Z8gQBDhEJCwTbCthCAhrjDeEIyQoJLvIR6AsH/SbvBBbc8BXdAPf1Dvjt/O//KwDu/PUDFPkfEv778A37+BITCOPqDRwVFQjzCQgC/P/1zwAA/voa6v8EF/QZ6ggS/+v9DPDxASYGH+jt//oRGOUQF9vvGQgW/dv83CwMCwr180EaICT48O0G/fPtBAsU/Asc59v5BSMG+Az98fkHFxUVAAH2AwQGBQcPCvkOEgMW59QSDAD+7QcSABQPCR39DQ344QHkKwYY+zLQDfcHLRb09/D8EQn56/0A+/4G7OEP/AkK59T3KQrz5OQA9fMCGA8GBfr1AhgXEwX9BgYDEwj5CRgNBP7uBBD4ChLo1xf7+vP+CAkcDhMUDukfDgnuBNop/xT2ANoW7/YlIPME+BES/gzVBQTlAwLj4vDwGQET9/kEGwwD1e/5CwkJ9wQFFP33ByAEFfsC/PIIDf3xAhfq7/sG/en/Ft3XHQ37+vftEwz9FRMg/yMN+tEB3h8IA/f+1ir4EjQn/gD3GSsTDeP68QD0HvcCCAUMDPru/uoLEQzd5P0CCCAE++brEvf2GwsKEOQP/AUMDQQh8+3h+/wP4/EH/An1BfX0+N8L3+MB7Ob8EfX49QUF/f4PIOj0AO707gjo/AULAO8X/iny/gMR+wYM//0BCPj75PEF9QH6AvoJCwXl/9Xo9Qb8CfQDBQH+8/jq6QAGBAkCC/j3ExzpAhT95/nf9hER6ggJIf4ACvDDBsYu9QH2G90m4QkfE+IJ1AgYLhLx9Pz3/Q3s2fD9BhYC8ggPDxkF/wEZ+BMyCQP47vsJCRXzCPD2/RsiJAT7De8VBRwK+AH8/uz2+xQIKBcMBAgb/N3iCfH9DysVPNMG7RUQLs4kCdbxGfkW59cFDCP5AxT38CAHGg33Ai4eBeHo+fwS/BQT5dULBicJHQUO5vQCBRQg9/74/Qb3CQYXAf76EiEi98wK/v7r5wMSDewHJiTvFP8V2P3KGBMNBgXmHfv8HSDtC+DvIh8Q5wz+9fsD8Akh8RIYAN3/AB0a7vbX8QUZDvnpCeYXEREMFBPi/QESKiEGEAzz9PPr+yL1+xsD5g31//Xy2wAD/P0RHvcMCe7M/NMnFQoGD9kw9wkaHf4E5f8tBxHzAPT9CSjpDwrwCxzu+wYMGR4A8fID6iQ4AwHy/vL/ARwWAfv+5AMXGwsPF/wFDQEWC/8K+u3sFvkIAgLn+P/6/RIdIAQJ9tkA3C0C/QMG1yHz8C4b+wzl+igBFOIEFAcGG/MLGAH9Dez5Bh0YB/fs/wD9FyvxAR4M9AQBDgsI+fryAQMkCgIHAQb8/wsR9PHwFgz+Bicl5wsK/hIN6d3+4SQSBgUs1AwFAt4b+BQR4sggGREB4NoBJQMA7QXvHg4CJv8UCBXt5NoAChgHAxb3+AoEBfAH9wrt8PgSEwQN6+zz8QAwFAX0/QwM7AH+GekBEhP2CPzr/+f43PLi8BsmIhDK6wcKCxTTERrj4BPlCu7vDfwU5vQJEPr9/wr7/xIuKxwQBhcPDf7r5OTWCAoO+AT57ez9/A4WFufu7/oDDf8FAAQE2A4CABYZ+CMS/ykODfYWE/MAGe/0AhkYGs7/CQb4IOAk+cXiBQgqE/v48BIN8PkI4SsEDAsL7RYHAAXfBfsPAx0M7NkVDA8dCRP66+4RFiYXCunyBQAQFAcGGvMOEN7x+gj2GgoH//X2FQ3m+OvyBecMMyQq4fzy8/0b0SH2vecUAxgB8QjuIvD7EB3/6/7/Bwbn9RP8APPwGhL/AQ3+6ArvEe4GGPTt2hcYGxgH+ffuCgcWARMABw0K3PwCJBPs/hgY/vnq/wIA8wzyxPxBPyTW8uYLBAnGDPbf4/kGESLqFPMR9AsjIOPn8fL95gICFRMVAP0ZFA3l6dDT5PoFEAsJ/PDn6Q0YFfz15/LwCgj1GAn/whfn7PUi/ewGDRQn/PcEGwPdC9X0EiwMLtL68wkXKNry6efaFPEFBubuChvlBSAW6fMZ8vkd7/8OIv8HBCgnAxb21t389wUOGwX/+ATvJCEXDev/EAAMEg8KAO7lEBAD6vAcEPv14fEUIAAHDxf7Ew0E4/naEP8GAwLQIvUROyfg4+YNGfEP0w3t/QAl3vwA+QoP9fftAhoR8PLr/vkRLhL+7/0I9hIqGwAN+/UTFwkbBhjw8+3379r8/hv/1xj5/Av69wP9+xIZKvEO/w3JDM06BBDnDtMl7ikSJ+0H5fcfBP/v6gnv9Bvk4/LoECDt+vEiHRby7vPi9iEfCQf7Afb3+xYDCgH6BAIGExMKCu3++gIL9gL5A/gdBRcnIggPA/QZBQH4E+sBHAgSHOUF9Q0IF+QIB+LmCAshBvP+CycFE/n41BQbDAvwAygV+QDr8wcLGxQA7O0RCAj/BQb26vQdGRsfBvf38/DvDAUR/wIGAiEPCeYNHAcE5AAW++kNDyD4IxgQ3AzuIQoRAADcGOb/OTHsBfr9FwIF2BP58wgF1+/87wgEFfUIDB7v6/nc6u0FCgP57/T1CgQNA/8IAvMVGBkqAQUJ6+vz+vPr","hidden":[0.06332000344991684,0.10171999782323837,0.2812789976596832,-0.025669999420642853,0.0899450033903122,0.27396199107170105,0.19947299361228943,0.27303799986839294,-0.07177600264549255,0.1855439990758896,0.12678399682044983,0.22724300622940063,0.26165100932121277,0.23079699277877808,0.1398629993200302,0.4617759883403778,0.05249100178480148,0.06937599927186966,0.442999005317688,0.3049820065498352,0.07849299907684326,0.1531199961900711,-0.02186099998652935,0.1785150021314621],"out":[-0.41995400190353394,-1.6358439922332764,-0.45828500390052795,0.5311279892921448,-0.203793004155159,0.3865939974784851,0.4451259970664978,0.28848201036453247,-0.18626999855041504,0.33486199378967285,-0.39510101079940796,0.4020349979400635,0.38184401392936707,0.543973982334137,-0.6085770130157471,-0.5268589854240417,-0.3357450067996979,-0.5357959866523743,-0.6970090270042419,-0.37098899483680725,0.49678099155426025,0.4898110032081604,-0.584775984287262,0.5266690254211426],"bias":0.13239121437072754}].map(model => ({
+  ...model, weights:decodeMatrix(model.weights), classes:model.labels.map(label=>rankModel.labels.indexOf(label))
+}));
+const rankLogits = new Float32Array(rankModel.labels.length);
+const shapeVector = new Float32Array(92);
+
+
+function upperStrokeSide(glyph) {
+  let left = 0, right = 0;
+  for (let y = 4; y <= 8; y++) {
+    const row = glyph.rows[y];
+    const l = differentPixels(row & 255,0);
+    const r = differentPixels(row >>> 10,0);
+    // Ignore wide bars that can belong to the top or middle of either digit.
+    if (l + r > 12) continue;
+    left += l;
+    right += r;
+  }
+  return (left - right) / Math.max(9,left + right);
+}
+
+function pairEvidence(glyph, pair) {
+
+  shapeVector.fill(0);
+  for (let y = 0; y < GLYPH_H; y++) {
+    const row = glyph.rows[y];
+    const blockRow = Math.floor(y / 3) * 6;
+    for (let x = 0; x < GLYPH_W; x++) {
+      if ((row & (1 << x)) === 0) continue;
+      shapeVector[blockRow + Math.floor(x / 3)] += 1 / 9;
+      shapeVector[48 + x] += 1 / GLYPH_H;
+      shapeVector[66 + y] += 1 / GLYPH_W;
+    }
+  }
+  shapeVector[90] = Math.log(glyph.ratio);
+  let gutter = 1;
+  for (let x = 5; x < 13; x++) gutter = Math.min(gutter,shapeVector[48+x]);
+  shapeVector[91] = gutter;
+
+  // Coarse stroke positions distinguish 3 from 5. A middle column with little
+  // ink and the width of the crop help distinguish a printed 10 from an 8.
+  let evidence = pair.bias;
+  for (let j = 0; j < pair.hidden.length; j++) {
+    let activation = 0;
+    const row = j * shapeVector.length;
+    for (let i = 0; i < shapeVector.length; i++) activation += pair.weights[row + i] * shapeVector[i];
+    evidence += Math.max(0,pair.hidden[j] + activation * pair.scale) * pair.out[j];
+  }
+  return pair.labels[0] === "3" ? evidence + 5.5 * upperStrokeSide(glyph) : evidence;
+}
+
+
+const openGlyphPixels = new Uint8Array(GLYPH_W * GLYPH_H);
+const glyphQueue = new Uint16Array(GLYPH_W * GLYPH_H);
+const columnInk = new Uint8Array(GLYPH_W);
+
+function eightOrTenShape(glyph, allowJoined = false) {
+  openGlyphPixels.fill(0);
+  columnInk.fill(0);
+  for (let y = 0; y < GLYPH_H; y++) {
+    const row = glyph.rows[y];
+    for (let x = 0; x < GLYPH_W; x++) {
+      if (row & (1 << x)) {
+        openGlyphPixels[y * GLYPH_W + x] = 1;
+        columnInk[x]++;
+      }
+    }
+  }
+
+  const holes = [];
+  for (let start = 0; start < openGlyphPixels.length; start++) {
+    if (openGlyphPixels[start]) continue;
+    openGlyphPixels[start] = 1;
+    glyphQueue[0] = start;
+    let tail = 1, outside = false, sumX = 0, sumY = 0;
+    let top = GLYPH_H, bottom = 0;
+    for (let head = 0; head < tail; head++) {
+      const p = glyphQueue[head], x = p % GLYPH_W, y = (p - x) / GLYPH_W;
+      outside ||= x === 0 || x === GLYPH_W - 1 || y === 0 || y === GLYPH_H - 1;
+      top = Math.min(top,y);
+      bottom = Math.max(bottom,y);
+      sumX += x;
+      sumY += y;
+      for (let direction = 0; direction < 4; direction++) {
+        let next;
+        if (direction === 0 && x > 0) next = p - 1;
+        if (direction === 1 && x < GLYPH_W - 1) next = p + 1;
+        if (direction === 2 && y > 0) next = p - GLYPH_W;
+        if (direction === 3 && y < GLYPH_H - 1) next = p + GLYPH_W;
+        if (next !== undefined && !openGlyphPixels[next]) {
+          openGlyphPixels[next] = 1;
+          glyphQueue[tail++] = next;
+        }
+      }
+    }
+    if (!outside && tail >= 7) holes.push({x:sumX/tail,y:sumY/tail,top,bottom});
+  }
+
+
+  // A clearly separated 10 has a tall stem to the left of the zero.
+  // Some typefaces slash the zero, leaving two holes on the right.
+  if (glyph.ratio >= .77 && holes.length > 0 && holes.length <= 2) {
+    const enclosedHeight = Math.max(...holes.map(h=>h.bottom)) - Math.min(...holes.map(h=>h.top)) + 1;
+    if (enclosedHeight >= 9) {
+      for (let split = 4; split <= 10; split++) {
+        if (columnInk[split] > 3 || holes.some(h=>h.x < split + 2.5)) continue;
+        let stem = 0;
+        for (let column = 0; column < split; column++) stem = Math.max(stem,columnInk[column]);
+        let zeroRows = 0;
+        const rightMask = ~((1 << (split + 1)) - 1);
+        for (const row of glyph.rows) zeroRows += Number(Boolean(row & rightMask));
+        if (stem >= 15 && zeroRows >= 19) return "10";
+      }
+    }
+  }
+
+
+  // Tightly spaced digits can touch when filmed. The zero still has a tall
+  // enclosed space to the right of the stem, unlike the two lobes of an 8.
+  if (allowJoined && glyph.ratio >= .98 && holes.length === 1) {
+    const hole = holes[0];
+    if (hole.bottom - hole.top >= 9 && hole.x >= 10.6 && hole.y >= 8 && hole.y <= 16) {
+      const lastStem = Math.min(7,Math.floor(hole.x - 5));
+      let stem = 0, rim = 0;
+      for (let x = 1; x <= lastStem; x++) stem = Math.max(stem,columnInk[x]);
+      for (let y = hole.top; y <= hole.bottom; y++) {
+        rim += Number(Boolean(glyph.rows[y] >>> Math.ceil(hole.x + 2)));
+      }
+      if (stem >= 17 && rim >= hole.bottom - hole.top - 1) return "10";
+    }
+  }
+
+  // The two enclosed spaces of an 8 sit within the same upright stroke.
+  if (holes.length === 2 && Math.max(holes[0].x,holes[1].x) <= GLYPH_W * .60 &&
+      Math.abs(holes[0].x-holes[1].x) <= 4 && Math.abs(holes[0].y-holes[1].y) >= 6) return "8";
+
+  return "";
+}
+
+
+function hasThreeArcs(glyph) {
+  // A 3 can have right-side strokes above and below its middle bar.
+  // A 5 has its upper stem on the left, even when its foot is on the right.
+  let upper = 0, lower = 0;
+  for (let y = 3; y <= 6; y++) {
+    const ink = glyph.rows[y] & 255;
+    upper += Number(Boolean(ink));
+  }
+  if (upper > 2) return false;
+  for (let x = 9; x < GLYPH_W; x++) {
+    const mask = 1 << x;
+    let above = 0, below = 0;
+    for (let y = 3; y <= 7; y++) {
+      const row = glyph.rows[y];
+      if (differentPixels(row,0) <= 9 && row & mask) above++;
+    }
+    for (let y = 11; y <= 17; y++) below += Number(Boolean(glyph.rows[y] & mask));
+    if (above >= 4 && below >= 6) lower++;
+  }
+  return lower >= 2;
+}
+
+function matchRank(glyph) {
+  let count = 0;
+  for (let y = 0; y < GLYPH_H; y++) {
+    let row = glyph.rows[y];
+    for (let x = 0; row; x++, row >>>= 1) {
+      if (row & 1) foreground[count++] = y * GLYPH_W + x;
+    }
+  }
+  if (!count) return {rank:"",score:1,margin:0};
+  const aspect = Math.log(glyph.ratio), density = count / modelPixels - .5;
+  for (let j = 0; j < rankModel.hidden; j++) {
+    const row = j * rankModel.input;
+    let value = hiddenWeights[row + modelPixels] * aspect +
+      hiddenWeights[row + modelPixels + 1] * density;
+    for (let i = 0; i < count; i++) value += hiddenWeights[row + foreground[i]];
+    hiddenState[j] = Math.max(0, hiddenBias[j] + value * rankModel.a.scale);
+  }
+  let first = -Infinity, second = -Infinity, best = -1;
+  for (let i = 0; i < rankModel.labels.length; i++) {
+    let sum = 0;
+    const row = i * rankModel.hidden;
+    for (let j = 0; j < rankModel.hidden; j++) sum += outputWeights[row + j] * hiddenState[j];
+    const logit = sum * rankModel.b.scale + rankModel.bb[i];
+    rankLogits[i] = logit;
+    if (logit > first) { second = first; first = logit; best = i; }
+    else if (logit > second) second = logit;
+  }
+  if (best > 12) return {rank:"",score:1,margin:0};
+  const pair = pairChecks.find(check => check.classes.includes(best));
+  let shapeSupport = 0;
+  if (pair) {
+    const [left,right] = pair.classes;
+    const comparison = rankLogits[right] - rankLogits[left];
+    const evidence = pairEvidence(glyph,pair);
+    shapeSupport = evidence;
+    const minShape = pair.labels[0] === "3" ? 1.7 : 3.7;
+    if (Math.sign(evidence) !== Math.sign(comparison) && Math.abs(evidence) >= minShape &&
+        Math.abs(evidence) > .54 * Math.min(7,Math.abs(comparison))) {
+      best = evidence > 0 ? right : left;
+          first = second + Math.min(5,Math.abs(evidence) - .29 * Math.min(7,Math.abs(comparison)));
+    }
+  }
+
+  if (pair?.labels[0] === "3" && best === pair.classes[1]) {
+    const gap = rankLogits[pair.classes[1]] - rankLogits[pair.classes[0]];
+    const supportedByArcs = gap < 5 && hasThreeArcs(glyph);
+    const supportedByShape = gap <= 3.5 && shapeSupport < -.25;
+    const supportedByRightStroke = gap <= 7.25 && shapeSupport < -1.5 && upperStrokeSide(glyph) <= -.30;
+    if (supportedByArcs || supportedByShape || supportedByRightStroke) {
+      best = pair.classes[0];
+      first = second + 2.8;
+    }
+  }
+  if (pair?.labels[0] === "8") {
+    const shape = eightOrTenShape(glyph,best === pair.classes[0]);
+    if (shape) {
+      best = pair.classes[Number(shape === "10")];
+      if (shape === "10") shapeSupport = Math.max(5,shapeSupport);
+      first = Math.max(first,second + 3.4);
+    }
+  }
+  const confidence = 1 / (1 + Math.exp(second - first));
+  return {rank:rankModel.labels[best],score:.07 + .62 * (1 - confidence),
+    margin:.30 * (confidence - .50),shapeSupport};
+}
+
+function inkComponents(gray, cutoff) {
+  visited.fill(0);
+  const parts = [];
+  for (let start = 0; start < gray.length; start++) {
+    if (visited[start] || gray[start] > cutoff) continue;
+    visited[start] = 1;
+    queue[0] = start;
+    let tail = 1, l = SIZE, r = 0, t = SIZE, b = 0, sx = 0, sy = 0;
+    for (let head = 0; head < tail; head++) {
+      const index = queue[head], x = index % SIZE, y = (index - x) / SIZE;
+      l = Math.min(l, x); r = Math.max(r, x);
+      t = Math.min(t, y); b = Math.max(b, y);
+      sx += x; sy += y;
+      for (let dy = -1; dy <= 1; dy++) {
+        if (y + dy < 0 || y + dy >= SIZE) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (x + dx < 0 || x + dx >= SIZE) continue;
+          const p = index + dy * SIZE + dx;
+          if (!visited[p] && gray[p] <= cutoff) {
+            visited[p] = 1;
+            queue[tail++] = p;
+          }
+        }
+      }
+    }
+    const width = r - l + 1, height = b - t + 1;
+    if (tail < 11 || tail > 2200 || width < 2 || height < 2 ||
+        Math.max(width, height) < 7 || Math.max(width, height) > 72 ||
+        tail < width * height * .11 || !l || !t || r === SIZE - 1 || b === SIZE - 1) continue;
+
+    // Ink must be surrounded by enough light paper to distinguish it from background texture.
+    const mx = Math.round(sx / tail), my = Math.round(sy / tail), pad = 3;
+    let paper = 0;
+    for (const [x,y] of [[l-pad,my],[r+pad,my],[mx,t-pad],[mx,b+pad],
+      [l-pad,t-pad],[r+pad,t-pad],[r+pad,b+pad],[l-pad,b+pad]]) {
+      if (x >= 0 && y >= 0 && x < SIZE && y < SIZE && gray[y * SIZE + x] >= Math.max(100, cutoff + 25)) paper++;
+    }
+    if (paper >= 3) parts.push({l,r,t,b,width,height,x:mx,y:my,pixels:queue.slice(0,tail),ids:[start]});
+    if (parts.length > 220) return [];
+  }
+  return parts;
+}
+
+function deskew(part, angle) {
+  const cosine = Math.cos(angle), sine = Math.sin(angle);
+  const origin = 102, stride = origin * 2;
+  const mask = new Uint8Array(stride * stride);
+  let left = stride, right = 0, top = stride, bottom = 0;
+  for (const index of part.pixels) {
+    const dx = index % SIZE - part.x, dy = Math.floor(index / SIZE) - part.y;
+    const xf = origin + dx * cosine + dy * sine, yf = origin - dx * sine + dy * cosine;
+    const x = Math.round(xf), y = Math.round(yf);
+    if (x < 1 || x >= stride - 1 || y < 1 || y >= stride - 1) return null;
+    mask[y * stride + x] = 1;
+    // Fill sampling gaps that arise when a printed stroke falls between grid pixels.
+    if (Math.abs(x - xf) > .37) mask[y * stride + (xf > x ? x + 1 : x - 1)] = 1;
+    if (Math.abs(y - yf) > .37) mask[(yf > y ? y + 1 : y - 1) * stride + x] = 1;
+    left = Math.min(left, x); right = Math.max(right, x);
+    top = Math.min(top, y); bottom = Math.max(bottom, y);
+  }
+  const width = right - left + 1, height = bottom - top + 1;
+  return {width, height, left:left-origin, top:top-origin, glyph: rasterGlyph(mask,stride,left,top,width,height)};
+}
+
+function digitPairs(parts) {
+  const pairs = [];
+  for (let i = 0; i < parts.length; i++) {
+    const a = parts[i], aSize = Math.max(a.width, a.height);
+    for (let j = i + 1; j < parts.length; j++) {
+      const b = parts[j], bSize = Math.max(b.width, b.height);
+      const gap = Math.hypot(a.x - b.x, a.y - b.y), height = Math.max(aSize,bSize);
+      if (Math.min(aSize,bSize) < height * .65 || gap < height * .27 || gap > height * 1.16) continue;
+      const pixels = new Int32Array(a.pixels.length + b.pixels.length);
+      pixels.set(a.pixels); pixels.set(b.pixels,a.pixels.length);
+      pairs.push({x:(a.x+b.x)/2,y:(a.y+b.y)/2,width:height,height,pixels,ids:[...a.ids,...b.ids],digitAngle:Math.atan2(b.y-a.y,b.x-a.x)});
+    }
+  }
+  return pairs;
+}
+
+
+function rereadIndex(image, hit) {
+  const rank = String(hit.rank);
+  const alternative = lookalike(rank);
+  if (!alternative || (rank === "10" && hit.digitParts === 2)) return hit;
+  const {left,top,width,height} = hit.crop;
+  const margin = Math.ceil(height * (rank === "8" ? .95 : .16));
+  const fromX = left - margin;
+  const w = width + margin + Math.ceil(height * .12);
+  const h = height + 2;
+  const patch = new Uint8Array(w * h);
+  const cos = Math.cos(hit.angle), sin = Math.sin(hit.angle);
+  for (let y = 0; y < h; y++) {
+    const dy = top + y - 1;
+    for (let x = 0; x < w; x++) {
+      const dx = fromX + x;
+      const sx = Math.round(hit.x + dx * cos - dy * sin);
+      const sy = Math.round(hit.y + dx * sin + dy * cos);
+      if (sx < 0 || sy < 0 || sx >= SIZE || sy >= SIZE) return hit;
+      patch[y * w + x] = image[sy * SIZE + sx];
+    }
+  }
+  const levels = patch.slice().sort();
+  const white = levels[Math.floor(levels.length * .82)];
+  const black = levels[Math.floor(levels.length * .12)];
+  if (white - black < 32) return hit;
+  let support = 0, opposition = 0, joinedSupport = 0, confirmedEight = 0;
+  const fractions = rank === "8" ? [.32,.46,.61,.70,.77] : [.32,.46,.61];
+  for (const fraction of fractions) {
+    if (fraction > .61 && (support >= 2 || opposition)) break;
+    const cutoff = white - (white - black) * fraction;
+    const ink = patch.map(value => Number(value < cutoff));
+    const bounds = cornerBand(ink,w,h,0,0,w);
+    const maxRatio = alternative === "10" ? 2.10 : 1.55;
+    if (bounds.height < height * .76 || bounds.width < 4 || bounds.width > bounds.height * maxRatio ||
+        bounds.left === 0 || bounds.right === w - 1) continue;
+    const glyph = rasterGlyph(ink,w,bounds.left,bounds.start,bounds.width,bounds.height);
+
+    const extendsLeft = fromX + bounds.left <= left - Math.max(2,height*.14);
+    if (alternative === "10" && extendsLeft &&
+        eightOrTenShape(rasterGlyph(ink,w,margin,1,width,height)) === "8") confirmedEight++;
+    if (alternative === "10" && extendsLeft && eightOrTenShape(glyph,true) === "10") {
+      support++;
+      joinedSupport++;
+      continue;
+    }
+    const checked = matchRank(glyph);
+    if (checked.rank === rank && checked.score <= .12) opposition++;
+    if (checked.rank !== alternative || checked.score > .16) continue;
+    if (alternative === "10" && (bounds.width < bounds.height * .87 || checked.shapeSupport < 3)) continue;
+    if (fraction > .61 && !extendsLeft) continue;
+    if ((alternative === "3" || alternative === "5") &&
+        upperStrokeSide(glyph) * (alternative === "5" ? 1 : -1) < .15) continue;
+    support++;
+  }
+  return support >= 2 && confirmedEight < 2 && (!opposition || joinedSupport >= 2)
+    ? {...hit,rank:Number(alternative)} : hit;
+}
+
+function visibleIndexes(gray, cutoff) {
+  const parts = inkComponents(gray, cutoff);
+  const indexed = [];
+  const axes = new Map();
+  // Playing-card indexes place a small suit glyph directly underneath a rank.
+  for (const part of [...parts, ...digitPairs(parts)]) {
+    const size = Math.max(part.width,part.height);
+    const rankAngles = new Map();
+    for (const suit of parts) {
+      if (part.ids.includes(suit.ids[0])) continue;
+      const dx = suit.x - part.x, dy = suit.y - part.y, gap = Math.hypot(dx,dy);
+      if (gap < size * .69 || gap > size * (part.ids.length === 2 ? 2.28 : 1.95)) continue;
+      const suitSize = Math.max(suit.width,suit.height);
+      if (suitSize < size * .44 || suitSize > size * (part.ids.length === 2 ? 1.40 : 1.2)) continue;
+      const axis = Math.atan2(dy,dx) - Math.PI/2;
+      if (part.ids.length === 2 && Math.abs(Math.cos(axis - part.digitAngle)) < .91) continue;
+      for (const adjust of [0,-.23,.23]) {
+        const angle = Math.round((axis + adjust) * 12) / 12;
+        const key = suit.ids[0] + ":" + angle;
+        let suitMatch = axes.get(key);
+        if (suitMatch === undefined) {
+          const ink = deskew(suit,angle);
+          suitMatch = ink ? {score:suitSilhouette(ink.glyph), height:ink.height} : {score:1, height:0};
+          axes.set(key,suitMatch);
+        }
+        if (suitMatch.score > .34) continue;
+        let reading = rankAngles.get(angle);
+        if (!reading) {
+          const digit = deskew(part,angle);
+          reading = {digit, match:digit ? matchRank(digit.glyph) : null};
+          rankAngles.set(angle, reading);
+        }
+        const {digit,match} = reading;
+        if (!digit || digit.height < 8 || digit.height > 62 || gap < digit.height * .84 || gap > digit.height * 2.35 ||
+            digit.width > digit.height * 2.1) continue;
+        if (match.score > .31 || match.margin < .034) continue;
+        if (match.rank === "10") {
+          if (part.ids.length === 1 && (digit.width < digit.height * .84 || match.shapeSupport < 2)) continue;
+        } else if (part.ids.length === 2 || digit.width > digit.height * (match.rank === "A" ? 1.13 : .94) ||
+            gap > digit.height * 1.95) continue;
+        const strongRank = match.score <= .19 && match.margin >= .065;
+        const plausibleSize = suitMatch.height <= digit.height * .92;
+        const extendedIndex = digit.width > digit.height * (match.rank === "10" ? 1.55 : .94) ||
+          gap > digit.height * 1.95;
+        if ((extendedIndex && !strongRank) ||
+            ((!strongRank || !plausibleSize || extendedIndex) && !hasPaperEdge(part,digit,angle))) continue;
+        const score = match.score + suitMatch.score * .58 + Math.abs(adjust) * .07;
+        if (score > .43) continue;
+        const {left,top,width,height} = digit;
+        indexed.push({x:part.x,y:part.y,angle,size:height,score,ids:[...part.ids,suit.ids[0]],
+          crop:{left,top,width,height},digitParts:part.ids.length,rank:match.rank === "A" ? 1 : Number(match.rank)});
+      }
+    }
+  }
+  // Prefer the most convincing use of each group of ink pixels, including both digits in a 10.
+  indexed.sort((a,b)=> a.score - (a.rank === 10 ? .04 : 0) - b.score + (b.rank === 10 ? .04 : 0));
+  const used = new Set(), matches = [];
+  for (const hit of indexed) {
+    if (hit.ids.some(id=>used.has(id))) continue;
+    hit.ids.forEach(id=>used.add(id));
+    matches.push(rereadIndex(gray,hit));
+  }
+  return matches;
+}
+
+
+function oppositeIndexes(a, b) {
+  if (!Number.isInteger(a.rank) || a.rank !== b.rank || Math.cos(a.angle - b.angle) > -.84) return false;
+  const scale = (a.size + b.size) / 2;
+  if (Math.min(a.size,b.size) < Math.max(a.size,b.size) * .65) return false;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const across = dx * Math.cos(a.angle) + dy * Math.sin(a.angle);
+  const down = -dx * Math.sin(a.angle) + dy * Math.cos(a.angle);
+  return down > scale * 4.8 && down < scale * 17 && across > down * .2 && across < down * .94;
+}
+
+
+// Estimate nearby paper brightness in two passes with a sliding maximum.
+// Camera shadows then affect the local white reference along with the ink.
+const rowMaximum = new Uint8Array(SIZE * SIZE);
+const localGray = new Uint8Array(SIZE * SIZE);
+const brightnessQueue = new Int32Array(SIZE);
+function localPaper(gray) {
+  const radius = 16;
+  for (let axis = 0; axis < 2; axis++) {
+    const horizontal = axis === 0;
+    const source = horizontal ? gray : rowMaximum;
+    const step = horizontal ? 1 : SIZE;
+    for (let line = 0; line < SIZE; line++) {
+      const base = horizontal ? line * SIZE : line;
+      let head = 0, tail = 0, added = 0;
+      for (let i = 0; i < SIZE; i++) {
+        while (added < SIZE && added <= i + radius) {
+          const value = source[base + added * step];
+          while (tail > head && source[base + brightnessQueue[tail - 1] * step] <= value) tail--;
+          brightnessQueue[tail++] = added++;
+        }
+        while (brightnessQueue[head] < i - radius) head++;
+        const offset = base + i * step;
+        const peak = source[base + brightnessQueue[head] * step];
+        if (horizontal) rowMaximum[offset] = peak;
+        else {
+          const difference = peak - gray[offset];
+          const gain = Math.min(4.5, 760 / Math.max(1, peak));
+          localGray[offset] = Math.max(0, 245 - Math.max(0, difference - 5) * gain);
+        }
+      }
+    }
+  }
+  return localGray;
+}
+
+function confirmedIndexGroup(hits) {
+  const groups = hits.length <= 4 ? [hits] : hits.map(hit =>
+    hits.filter(other => Math.cos(hit.angle - other.angle) > .48));
+  const valid = groups.filter(group => group.length === 4 && group.every((hit,i) => {
+    if (!Number.isInteger(hit.rank)) return false;
+    if (group.slice(i + 1).some(other => oppositeIndexes(hit, other) || oppositeIndexes(other, hit))) return false;
+    // A weak candidate facing the other way can be a partially covered second index.
+    return hit.score <= .25 || !group.every(other => other === hit || Math.cos(hit.angle - other.angle) < -.48);
+  }));
+  // A reversed index on the front card may also be visible.
+  const keys = new Set(valid.map(group=>group.map(hit=>hit.rank).sort((a,b)=>a-b).join(",")));
+  return keys.size === 1 ? valid[0] : [];
+}
+
+function mergeIndexObservations(observations) {
+  const locations = [];
+  for (const [pass, hits] of observations.entries()) {
+    for (const hit of hits) {
+      let location = locations.find(other =>
+        Math.hypot(hit.x - other.x, hit.y - other.y) < Math.min(hit.size, other.size) * .58);
+      if (!location) {
+        location = {x:hit.x, y:hit.y, size:hit.size, candidates:new Map()};
+        locations.push(location);
+      }
+      const entry = location.candidates.get(hit.rank);
+      location.candidates.set(hit.rank, {
+        count:(entry?.count || 0) + Number(entry?.lastPass !== pass),
+        lastPass:pass, hit:entry && entry.hit.score < hit.score ? entry.hit : hit
+      });
+    }
+  }
+  const merged = [];
+  for (const location of locations) {
+    const [best, second] = [...location.candidates.values()].sort((a,b)=>b.count - a.count || a.hit.score - b.hit.score);
+    if (best.count < 2 || (second && second.count === best.count)) continue;
+    merged.push(best.hit);
+  }
+  return merged;
+}
+
+function indexDetection(gray, threshold) {
+  let most = [];
+  const observations = [];
+  const readPass = (image, cutoff) => {
+    const hits = visibleIndexes(image, cutoff);
+    observations.push(hits);
+    const selected = confirmedIndexGroup(hits);
+    const partial = hits.filter((hit,i)=>Number.isInteger(hit.rank) &&
+      !hits.slice(0,i).some(other=>oppositeIndexes(hit, other) || oppositeIndexes(other, hit)));
+    if (partial.length <= 3 && partial.length > most.length) most = partial;
+    return selected;
+  };
+  const pack = (hits, complete, hint) => ({found:hits.map(hit=>({rank:hit.rank,index:hit})), complete,hint});
+  const thresholds = new Set([threshold + 25, threshold, 120, 160].map(value=>Math.min(200,Math.max(54,value))));
+  for (const cutoff of thresholds) {
+    const matches = readPass(gray, cutoff);
+    if (matches.length) return pack(matches,true,{cutoff,local:false});
+  }
+  const equalized = localPaper(gray);
+  for (const cutoff of [165, 140, 180, 205]) {
+    const matches = readPass(equalized, cutoff);
+    if (matches.length && matches.every(hit => hit.score <= .25)) return pack(matches,true,{cutoff,local:true});
+  }
+  const merged = confirmedIndexGroup(mergeIndexObservations(observations));
+  return merged.length ? pack(merged,true) : pack(most,false);
+}
+
+const ordinaryGray = new Uint8Array(SIZE * SIZE);
+const reversedGray = new Uint8Array(SIZE * SIZE);
+let gray = ordinaryGray;
+const scanHints = [];
+let preferredPolarity = 0, lastFailedAlternate = null;
+
+function sceneSample(gray) {
+  const thumbnail = new Uint8Array(24*24);
+  for (let y = 0; y < 24; y++) {
+    const row = Math.floor((y + .5) * SIZE / 24) * SIZE;
+    for (let x = 0; x < 24; x++) thumbnail[y * 24 + x] = gray[row + Math.floor((x + .5) * SIZE / 24)];
+  }
+  return thumbnail;
+}
+
+function sameScene(current, previous) {
+  let changed = 0;
+  for (let i = 0; i < current.length; i++) {
+    if (Math.abs(current[i]-previous[i]) > 23 && ++changed > current.length * .035) return false;
+  }
+  return true;
+}
+
+function rankKey(cards) {
+  return cards.map(card=>card.rank).sort((a,b)=>a-b).join(",");
+}
+
+
+
+function outlineReading(outlines, corners, result, cutoff) {
+  const x = corners.reduce((sum,p)=>sum+p.x,0) / 4;
+  const y = corners.reduce((sum,p)=>sum+p.y,0) / 4;
+  const width = Math.hypot(corners[0].x-corners[1].x,corners[0].y-corners[1].y);
+  let outline = outlines.find(card => Math.hypot(card.x-x,card.y-y) < Math.min(card.width,width) * .28);
+  if (!outline) {
+    outline = {x,y,width,sightings:0,cutoffs:[],faceWeight:0,lastPass:null,votes:new Map()};
+    outlines.push(outline);
+  }
+  if (outline.lastPass === cutoff) return;
+  outline.lastPass = cutoff;
+  outline.sightings++;
+  outline.cutoffs.push(cutoff);
+  if (result?.face) outline.faceWeight += result.evidence;
+  else if (result) {
+    const entry = outline.votes.get(result.rank);
+    outline.votes.set(result.rank,{
+      result,
+      readings:[...(entry?.readings || []),{cutoff,weight:result.evidence}],
+      weight:result.evidence + (entry?.weight || 0)
+    });
+  }
+}
+
+function shadowThresholds(gray, threshold, darkSurface) {
+  const side = SIZE / 2;
+  const histograms = Array.from({length:4},()=>new Uint32Array(256));
+  for (let y = 0; y < SIZE; y++) {
+    const row = y * SIZE;
+    const bottom = y >= side ? 2 : 0;
+    for (let x = 0; x < SIZE; x++) histograms[bottom + Number(x>=side)][gray[row+x]]++;
+  }
+  const levels = histograms.map(hist=>otsuThreshold(hist,side*side).threshold)
+    .filter(value=>Math.abs(value-threshold)>=15);
+  const proposed = new Set();
+  for (const level of levels) {
+    for (const delta of [-8,0,16]) proposed.add(Math.round((level+delta)/4)*4);
+  }
+
+  if (darkSurface) {
+    for (const hist of histograms) {
+      // On a dark table, the bright print can dominate the ordinary
+      // threshold. Ignoring the darkest quarter isolates the card edges.
+      const quarter = side * side / 4;
+      let ignored = 0, cutoff = 0;
+      const trimmed = hist.slice();
+      while (cutoff < trimmed.length && ignored + trimmed[cutoff] <= quarter) {
+        ignored += trimmed[cutoff];
+        trimmed[cutoff++] = 0;
+      }
+      const edge = otsuThreshold(trimmed,side*side-ignored);
+      if (edge.best) {
+        for (const delta of [-1,0,1]) proposed.add(edge.threshold+delta);
+      }
+    }
+  }
+  return [...proposed];
+}
+
+function combineOutlines(outlines) {
+  const stable = outlines.filter(card=>card.sightings>=2);
+  if (stable.length !== 4) return null;
+  const hand = [];
+  const cutoffs = new Set();
+  for (const card of stable) {
+    const [best,next] = [...card.votes.values()].sort((a,b)=>b.weight-a.weight);
+    if (!best || best.weight < 2.5 || best.weight <= card.faceWeight ||
+        (next && best.weight-next.weight < 1.2)) return null;
+    hand.push(best.result);
+    const supporting = best.readings.slice().sort((a,b)=>b.weight-a.weight);
+    const chosen = new Set();
+    let weight = 0;
+    for (const reading of supporting) {
+      chosen.add(reading.cutoff);
+      weight += reading.weight;
+      if (chosen.size >= 2 && weight >= 2.5) break;
+    }
+    const other = card.cutoffs.find(cutoff=>!chosen.has(cutoff));
+    if (chosen.size < 2 && other !== undefined) chosen.add(other);
+    for (const cutoff of chosen) cutoffs.add(cutoff);
+  }
+  return {found:hand,complete:true,cutoffs:[...cutoffs]};
+}
+
+function otsuThreshold(hist,pixelCount) {
+  const total = hist.reduce((sum,n,i)=>sum+n*i,0);
+  let lowerCount = 0, lowerSum = 0, best = 0, threshold = 150;
+  for (let i = 0; i < 255; i++) {
+    lowerCount += hist[i];
+    lowerSum += i * hist[i];
+    const upperCount = pixelCount - lowerCount;
+    if (!lowerCount || !upperCount) continue;
+    const difference = lowerSum / lowerCount - (total - lowerSum) / upperCount;
+    const separation = lowerCount * upperCount * difference ** 2;
+    if (separation > best) { best = separation; threshold = i + 1; }
+  }
+  return {threshold,best};
+}
+
+
+
+function scanImage(rgba) {
+  const ordinaryHist = new Uint32Array(256);
+  for (let i = 0, p = 0; i < rgba.length; i += 4, p++) {
+    const value = (rgba[i] * 54 + rgba[i + 1] * 183 + rgba[i + 2] * 19) >> 8;
+    ordinaryGray[p] = value;
+    ordinaryHist[value]++;
+  }
+  const scene = sceneSample(ordinaryGray);
+  function scanPolarity(polarity) {
+    if (!polarity) {
+      gray = ordinaryGray;
+      return scanGray(ordinaryHist,scene,polarity);
+    }
+    // Light print on a dark card becomes the same input as dark print on white.
+
+    const inverseHist = new Uint32Array(256);
+    for (let p = 0,i = 0; p < ordinaryGray.length; p++, i += 4) {
+      const luminance = ordinaryGray[p];
+      const peak = Math.max(rgba[i],rgba[i+1],rgba[i+2]);
+      // A saturated red or gold marking can be more distinct from black
+      // in its strongest channel than in grayscale alone.
+      const value = 255 - luminance - Math.min(35,Math.round((peak-luminance)*.42));
+      reversedGray[p] = value;
+      inverseHist[value]++;
+    }
+    gray = reversedGray;
+    return scanGray(inverseHist,scene,polarity);
+
+  }
+  try {
+    const primary = scanPolarity(preferredPolarity);
+    if (primary.complete) {
+      lastFailedAlternate = null;
+      return primary;
+    }
+
+    // In a stationary scene without four readable cards, avoid running the
+    // slower second pass on every frame. A new scene retries it immediately.
+    const now = performance.now();
+    if (lastFailedAlternate && now - lastFailedAlternate.time < 310 &&
+        sameScene(scene,lastFailedAlternate.scene)) return primary;
+    const alternative = scanPolarity(1-preferredPolarity);
+    if (alternative.complete) {
+      preferredPolarity = 1-preferredPolarity;
+      lastFailedAlternate = null;
+      return alternative;
+    }
+    lastFailedAlternate = {time:now,scene};
+    return alternative.found.length > primary.found.length ? alternative : primary;
+  } finally {
+    gray = ordinaryGray;
+  }
+}
+
+function scanGray(hist, scene, polarity) {
+  const hint = scanHints[polarity];
+  const previous = hint && sameScene(scene,hint.scene) ? hint : null;
+  if (previous?.type === "index") {
+    const image = previous.local ? localPaper(gray) : gray;
+    const hits = confirmedIndexGroup(visibleIndexes(image,previous.cutoff));
+    if (hits.length && rankKey(hits) === previous.key) {
+      return {found:hits.map(hit=>({rank:hit.rank,index:hit})),complete:true};
+    }
+  }
+  const {threshold,best} = otsuThreshold(hist,gray.length);
+  if (best === 0) return {found: [], complete: false};
+  const darkSurface = polarity && hist.subarray(195).reduce((sum,n)=>sum+n,0) > gray.length * .55;
+  let most = [];
+  const outlines = [];
+  const visitedThresholds = new Set();
+  const rankCache = new Map();
+  function outlinePass(cutoff) {
+    const value = Math.min(darkSurface ? 253 : 243,Math.max(78,cutoff));
+    if (visitedThresholds.has(value)) return null;
+    visitedThresholds.add(value);
+    const candidates = findCards(gray,value);
+    const found = [];
+    for (const corners of candidates) {
+      const cornerKey = corners.map(({x,y})=>y * SIZE + x).join(",");
+      if (!rankCache.has(cornerKey)) rankCache.set(cornerKey,readCard(gray,corners));
+      const rank = rankCache.get(cornerKey);
+      outlineReading(outlines,corners,rank,value);
+      if (rank && !rank.face) found.push(rank);
+    }
+    if (found.length > most.length) most = found;
+    if (candidates.length !== 4 || found.length !== 4) return null;
+    scanHints[polarity] = {type:"outline",cutoff:value,scene};
+    return {found,complete:true};
+  }
+
+  if (previous?.type === "shadow") {
+    for (const cutoff of previous.cutoffs) {
+      const hand = outlinePass(cutoff);
+      if (hand) return hand;
+    }
+    const hintHand = combineOutlines(outlines);
+    if (hintHand && rankKey(hintHand.found) === previous.key) return hintHand;
+  }
+  const defaultCutoffs = [threshold + 23, threshold + 55, threshold + 4, 105];
+  if (previous?.type === "outline") defaultCutoffs.unshift(previous.cutoff);
+  for (const cutoff of defaultCutoffs) {
+    const hand = outlinePass(cutoff);
+    if (hand) return hand;
+  }
+  // Separated cards in shade and bright light may emerge at different cutoffs.
+  if ((outlines.length >= 2 && outlines.length <= 5) || (darkSurface && outlines.length <= 5)) {
+    for (const cutoff of shadowThresholds(gray,threshold,darkSurface)) {
+      const hand = outlinePass(cutoff);
+      if (hand) return hand;
+    }
+    const recovered = combineOutlines(outlines);
+    if (recovered) {
+      scanHints[polarity] = {type:"shadow",cutoffs:recovered.cutoffs,key:rankKey(recovered.found),scene};
+      return recovered;
+    }
+  }
+  if (outlines.some(card=>card.faceWeight > 0 &&
+      [...card.votes.values()].every(vote=>vote.weight <= card.faceWeight))) {
+    return {found:most,complete:false};
+  }
+  const partial = indexDetection(gray, threshold);
+  if (partial.hint) scanHints[polarity] = {type:"index",...partial.hint,scene,key:rankKey(partial.found)};
+  return partial.complete || partial.found.length > most.length ? partial : {found: most, complete: false};
+}
+
+</script>
+<script>
+"use strict";
+const camera = document.querySelector("#camera");
+const video = document.querySelector("#video");
+const toggle = document.querySelector("#toggle");
+const closeCamera = document.querySelector("#close");
+const status = document.querySelector("#status");
+const frame = document.createElement("canvas");
+frame.width = frame.height = SIZE;
+const pixels = frame.getContext("2d", {willReadFrequently: true});
+let stream, timer, generation = 0;
+let lastKey = "", recentHands = [];
+
+
+let displayedRanks = [];
+
+function rankLabel(rank) {
+  return rank === 1 ? "A" : String(rank);
+}
+
+function makeRankButton(index) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "rank";
+  button.textContent = rankLabel(displayedRanks[index]);
+  button.setAttribute("aria-label", "Edit card " + (index + 1) + ", " + button.textContent);
+  button.addEventListener("click", () => editRank(button,index));
+  return button;
+}
+
+function editRank(button,index) {
+  const hand = displayedRanks;
+  const original = hand[index];
+  const input = document.createElement("input");
+  input.className = "rank";
+  input.type = "text";
+  input.maxLength = 2;
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.enterKeyHint = "done";
+  input.value = rankLabel(original);
+  input.setAttribute("aria-label", "Card " + (index + 1) + ". Enter A or 1 through 10.");
+
+  function applyInput() {
+    const value = input.value.trim().toUpperCase();
+    const rank = value === "A" ? 1 : /^(?:[1-9]|10)$/.test(value) ? Number(value) : null;
+    input.setAttribute("aria-invalid", String(Boolean(value) && rank === null));
+    if (rank === null || displayedRanks !== hand || !input.isConnected) return false;
+    if (hand[index] !== rank) {
+      hand[index] = rank;
+      renderSolutions(hand);
+    }
+    return true;
+  }
+
+  function finish(returnFocus) {
+    if (displayedRanks !== hand || !input.isConnected) return;
+    const replacement = makeRankButton(index);
+    input.replaceWith(replacement);
+    if (returnFocus) replacement.focus();
+  }
+
+  input.addEventListener("input",applyInput);
+  input.addEventListener("blur",() => { applyInput(); finish(false); });
+  input.addEventListener("keydown",event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (applyInput()) finish(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      if (displayedRanks !== hand) return;
+      if (hand[index] !== original) {
+        hand[index] = original;
+        renderSolutions(hand);
+      }
+      finish(true);
+    }
+  });
+
+  button.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
+function showSolutions(ranks) {
+  displayedRanks = ranks.slice();
+  document.querySelector("#cards").replaceChildren(...displayedRanks.map((_,index)=>makeRankButton(index)));
+  renderSolutions(displayedRanks);
+}
+
+function renderSolutions(ranks) {
+  const solved = solve24(ranks);
+  document.querySelector("#solution-count").textContent = String(solved.length);
+  const list = document.querySelector("#solutions");
+  if (!solved.length) {
+    const empty = document.createElement("li");
+    empty.className = "no-solution";
+    empty.textContent = "-";
+    empty.setAttribute("aria-label", "No solution");
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(...solved.map(expression => {
+    const item = document.createElement("li");
+    const result = document.createElement("span");
+    result.textContent = " = 24";
+    item.append(expression,result);
+    return item;
+  }));
+}
+
+function setStatus(message) {
+  if (status.textContent !== message) status.textContent = message;
+}
+
+
+
+
+function oneLookalikeSwap(ranks, previousKey) {
+  const unmatched = previousKey.split(",");
+  const newRanks = [];
+  for (const rank of ranks) {
+    const index = unmatched.indexOf(String(rank));
+    if (index === -1) newRanks.push(String(rank));
+    else unmatched.splice(index,1);
+  }
+  return unmatched.length === 1 && newRanks.length === 1 && lookalike(newRanks[0]) === unmatched[0];
+}
+
+function acceptScan({found, complete}, now = performance.now()) {
+  recentHands = recentHands.filter(reading => now - reading.time <= 2000);
+  if (!complete || found.length !== 4) return;
+
+  const ranks = found.map(card => card.rank).sort((a,b)=>a-b);
+  const key = ranks.join(",");
+  const strong = found.every(card=>card.evidence===3);
+  recentHands.push({key, time:now, strong});
+  if (recentHands.length > 7) recentHands.shift();
+  if (key === lastKey) return;
+
+  const agreeing = recentHands.filter(reading=>reading.key===key);
+  const span = now - agreeing[0].time;
+  const disagreeing = recentHands.length - agreeing.length;
+  const closeSwap = lastKey && oneLookalikeSwap(ranks,lastKey);
+  // Two clean frames are sufficient when both printed corners agree on every card.
+  const fast = !disagreeing && !closeSwap && agreeing.length >= 2 &&
+    agreeing.slice(-2).every(reading=>reading.strong) && span >= 65;
+  if (!fast && (agreeing.length < 3 || agreeing.length / recentHands.length < .60 ||
+      (lastKey && span < (disagreeing ? 300 : 200)))) return;
+  if (disagreeing && recentHands.some(reading=>reading.key===lastKey) &&
+      closeSwap && agreeing.length-disagreeing < 2) return;
+
+  showSolutions(ranks);
+  lastKey = key;
+  recentHands = [];
+  setStatus("");
+}
+
+let scannerWorker, pendingFrame = false, workerUnavailable = false, previousFrameTime = -1;
+let lastCaptureAt = -Infinity;
+
+function releaseScanner() {
+  scannerWorker?.terminate();
+  scannerWorker = null;
+  pendingFrame = false;
+  previousFrameTime = -1;
+  lastCaptureAt = -Infinity;
+}
+
+function makeScannerWorker() {
+  if (workerUnavailable || typeof Worker === "undefined") return null;
+  let workerURL;
+  try {
+    const source = document.querySelector("#card-detector").textContent + `
+      self.onmessage = ({data}) => {
+        const result = scanImage(new Uint8ClampedArray(data.bytes));
+        self.postMessage({generation:data.generation, result});
+      };
+    `;
+    workerURL = URL.createObjectURL(new Blob([source], {type:"text/javascript"}));
+    const worker = new Worker(workerURL);
+    worker.onmessage = ({data}) => {
+      if (worker !== scannerWorker) return;
+      pendingFrame = false;
+      if (data.generation === generation && camera.classList.contains("live")) {
+        acceptScan(data.result);
+        scan();
+      }
+    };
+    worker.onerror = () => {
+      if (worker !== scannerWorker) return;
+      workerUnavailable = true;
+      releaseScanner();
+    };
+    return worker;
+  } catch {
+    workerUnavailable = true;
+    return null;
+  } finally {
+    if (workerURL) URL.revokeObjectURL(workerURL);
+  }
+}
+
+function scan() {
+  if (!stream || !camera.classList.contains("live") || video.readyState < 2 || video.paused) return;
+  const now = performance.now();
+  if (pendingFrame || previousFrameTime === video.currentTime || now - lastCaptureAt < 66) return;
+  const side = Math.min(video.videoWidth, video.videoHeight);
+  if (!side) return;
+  previousFrameTime = video.currentTime;
+  lastCaptureAt = now;
+  pixels.drawImage(video, (video.videoWidth - side) / 2, (video.videoHeight - side) / 2,
+    side, side, 0, 0, SIZE, SIZE);
+  const rgba = pixels.getImageData(0, 0, SIZE, SIZE).data;
+  scannerWorker ??= makeScannerWorker();
+  if (scannerWorker) {
+    pendingFrame = true;
+    scannerWorker.postMessage({bytes:rgba.buffer, generation}, [rgba.buffer]);
+  } else {
+    acceptScan(scanImage(rgba));
+  }
+}
+
+function stopCamera(message = "") {
+  generation++;
+  clearInterval(timer);
+  releaseScanner();
+  stream?.getTracks().forEach(track => track.stop());
+  stream = null;
+  video.srcObject = null;
+  camera.classList.remove("live", "active");
+  recentHands = [];
+  setStatus(message);
+  toggle.disabled = false;
+  toggle.textContent = "Start camera";
+}
+
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    stopCamera("Camera unavailable. Open this page in a camera-capable browser over HTTPS or localhost.");
+    return;
+  }
+  const request = ++generation;
+  toggle.disabled = true;
+  toggle.textContent = "Starting camera…";
+  setStatus("");
+  try {
+    const next = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: {facingMode: {ideal: "environment"}, width: {ideal: 1280}, height: {ideal: 960}}
+    });
+    if (request !== generation) { next.getTracks().forEach(track => track.stop()); return; }
+    stream = next;
+    const track = stream.getVideoTracks()[0];
+    track.addEventListener("ended", () => {
+      if (request === generation) stopCamera("Camera disconnected. Reconnect the camera and restart it.");
+    });
+    track.addEventListener("mute", () => {
+      if (request !== generation) return;
+      camera.classList.remove("live");
+      recentHands = [];
+      setStatus("Waiting for the camera signal.");
+    });
+    track.addEventListener("unmute", () => {
+      if (request !== generation) return;
+      camera.classList.add("live");
+      setStatus(scanStatus());
+    });
+    video.srcObject = stream;
+    await video.play();
+    if (request !== generation) return;
+    camera.classList.toggle("live", !track.muted);
+    toggle.disabled = false;
+    camera.classList.add("active");
+    if (document.activeElement === toggle) closeCamera.focus();
+    setStatus(track.muted ? "Waiting for the camera signal." : "");
+    timer = setInterval(scan, 66);
+    scan();
+  } catch (error) {
+    if (request !== generation) return;
+    if (error.name === "NotAllowedError") {
+      stopCamera("Camera access blocked. Allow camera access in your browser, then restart.");
+    } else if (error.name === "NotFoundError") {
+      stopCamera("No camera found. Connect or enable a camera, then restart.");
+    } else {
+      stopCamera("Camera unavailable. Check that your camera is available and try again.");
+    }
+  }
+}
+
+toggle.addEventListener("click", startCamera);
+closeCamera.addEventListener("click", () => { stopCamera(); toggle.focus(); });
+window.addEventListener("pagehide", () => stopCamera());
+</script>
+</body>
+</html>
