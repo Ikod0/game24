@@ -179,6 +179,7 @@ const CORNER_RESOURCES = {"runtime": "https://cdn.jsdelivr.net/npm/onnxruntime-w
 const CORNER_CLASSES = ["10","2","3","4","5","6","7","8","9","A","J","K","Q"]
   .flatMap(rank=>["C","D","H","S"].map(suit=>rank+suit));
 let cornerModelPromise;
+let cornerDetailUnavailable=false;
 let cornerStreamState;
 let bundledCornerModel;
 
@@ -514,9 +515,14 @@ async function scanCornerStream(rgba,side,width,height) {
     // Verify a clear single-corner read using a second view of each printed
     // rank from the same captured frame, before the hand can move.
     const key=rankKey(hand.found);
-    if (!hand.paired && !detail && state.lastDetailKey!==key && direct.every(card=>card.score>=.78)) {
+    if (!hand.paired && !detail && !cornerDetailUnavailable && state.lastDetailKey!==key && direct.every(card=>card.score>=.78)) {
       state.lastDetailKey=key;
-      if (await confirmCornerDetails(rgba,side,direct)) hand.paired=true;
+      try {
+        if (await confirmCornerDetails(rgba,side,direct)) hand.paired=true;
+      } catch {
+        // Keep full-frame scanning available if the optional close-up fails.
+        cornerDetailUnavailable=true;
+      }
     }
     return report(hand);
   }
@@ -1963,7 +1969,7 @@ function acceptScan({found, complete, paired=false}, now = performance.now()) {
   const ranks = found.map(card => card.rank).sort((a,b)=>a-b);
   const key = ranks.join(",");
   const strong = found.every(card=>card.evidence===3);
-  recentHands.push({key, time:now, strong});
+  recentHands.push({key, time:now, strong, paired});
   if (recentHands.length > 7) recentHands.shift();
   if (key === lastKey) return;
 
@@ -1972,8 +1978,11 @@ function acceptScan({found, complete, paired=false}, now = performance.now()) {
   const disagreeing = recentHands.length - agreeing.length;
   const closeSwap = lastKey && oneLookalikeSwap(ranks,lastKey);
   // Two clean frames are sufficient when both printed corners agree on every card.
-  const fast = !disagreeing && !closeSwap && (paired || (agreeing.length >= 2 &&
-    agreeing.slice(-2).every(reading=>reading.strong) && span >= 65));
+  const verifiedSwap=closeSwap && span>=65 && agreeing.length>=2 &&
+    agreeing.slice(-2).every(reading=>reading.strong || reading.paired) &&
+    agreeing.slice(-2).some(reading=>reading.paired);
+  const fast=!disagreeing && (verifiedSwap || (!closeSwap && (paired ||
+    (agreeing.length>=2 && span>=65 && agreeing.slice(-2).every(reading=>reading.strong)))));
   if (!fast && (agreeing.length < 3 || agreeing.length / recentHands.length < .60 ||
       (lastKey && span < (disagreeing ? 300 : 200)))) return;
   if (disagreeing && recentHands.some(reading=>reading.key===lastKey) &&
