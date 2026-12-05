@@ -1999,6 +1999,46 @@ signatureFrame.width=signatureFrame.height=96;
 const signaturePixels=signatureFrame.getContext("2d",{willReadFrequently:true});
 let captureSignature, captureTime=0, confirmedSignature, confirmedAt=0;
 let frameSharpness=0, previousSharpness=0, blurWaitAt=null;
+let videoFrameRequest, presentedFrame=0, submittedFrame=0, framePresentedAt=-Infinity;
+let submittedPixels, frameWatchdog;
+const diagnosticsEnabled=new URLSearchParams(location.search).get("debug")==="1";
+const diagnostics=diagnosticsEnabled?document.createElement("p"):null;
+let debugSent=0, debugReceived=0, debugRanks="", debugDuration=0, debugEngine="starting";
+if (diagnostics) {
+  diagnostics.setAttribute("aria-label","Camera diagnostics");
+  diagnostics.style.cssText="font-size:.85rem;color:#686868;overflow-wrap:anywhere";
+  document.querySelector("#status").after(diagnostics);
+}
+
+function watchVideoFrames(request) {
+  if (typeof video.requestVideoFrameCallback!=="function") return;
+  const onFrame=now=>{
+    if (request!==generation) return;
+    presentedFrame++;
+    framePresentedAt=now;
+    videoFrameRequest=video.requestVideoFrameCallback(onFrame);
+    scan();
+  };
+  videoFrameRequest=video.requestVideoFrameCallback(onFrame);
+}
+
+function updateScannerDiagnostics() {
+  if (!diagnostics) return;
+  const videoFrameCount=presentedFrame?String(presentedFrame):"none";
+  diagnostics.textContent=
+    `${debugEngine} · ${video.videoWidth}×${video.videoHeight} · video frames ${videoFrameCount} · `+
+    `scans ${debugReceived}/${debugSent} · last read ${debugRanks || "none"}`+
+    (debugDuration?` · last scan ${debugDuration} ms`:"");
+}
+
+function snapshotFingerprint(target,size) {
+  const pixels=target.getImageData(0,0,size,size).data;
+  let hash=2166136261;
+  for (let at=0;at<pixels.length;at+=4) {
+    hash=Math.imul(hash^(pixels[at]+(pixels[at+1]<<8)+(pixels[at+2]<<16)),16777619);
+  }
+  return hash;
+}
 function sameStillFrame(current, previous) {
   let total=0;
   for (let i=0;i<current.length;i++) {
@@ -2040,6 +2080,12 @@ function releaseScanner() {
   confirmedSignature = null;
   previousSharpness = 0;
   blurWaitAt = null;
+  clearTimeout(frameWatchdog);
+  if (videoFrameRequest!==undefined) video.cancelVideoFrameCallback?.(videoFrameRequest);
+  videoFrameRequest=undefined;
+  submittedPixels=undefined;
+  presentedFrame=submittedFrame=0;
+  framePresentedAt=-Infinity;
   scannerWorker?.terminate();
   scannerWorker = null;
   pendingFrame = false;
@@ -2090,8 +2136,13 @@ function makeScannerWorker() {
         clearTimeout(scannerStartupTimer);
         cornerWorkerFailed = data.engine === "fallback";
         setStatus(cornerWorkerFailed ? "Using basic scanner" : "");
+        if (diagnostics) {
+          debugEngine=cornerWorkerFailed?"basic scanner":"model ready";
+          updateScannerDiagnostics();
+        }
         return;
       }
+      clearTimeout(frameWatchdog);
       pendingFrame = false;
       if (data.generation === generation && camera.classList.contains("live")) {
         processScan(data.result,data.size);
@@ -2119,6 +2170,13 @@ let preferDetail = false, retryDetailAt = 0;
 let detailPixels;
 
 function processScan(result, size) {
+  if (diagnostics) {
+    debugReceived++;
+    debugEngine=result.cornerModel?"model running":"basic scanner";
+    debugRanks=result.found.map(card=>card.rank===1?"A":card.rank).join(", ");
+    debugDuration=Math.round(performance.now()-captureTime);
+    updateScannerDiagnostics();
+  }
   if (result.cornerModel) {
     const current=currentCameraSignature();
     // Inference replies arrive in capture order. A confirmed hand can
@@ -2165,14 +2223,22 @@ function cameraPixels(size) {
 function scan() {
   if (!stream || !camera.classList.contains("live") || video.readyState < 2 || video.paused) return;
   const now = performance.now();
-  if (pendingFrame || previousFrameTime === video.currentTime || now - lastCaptureAt < 42) return;
+  if (diagnostics && (debugSent===0 || pendingFrame)) updateScannerDiagnostics();
+  const hasRecentFrameCallback=now-framePresentedAt<350;
+  if (pendingFrame || (hasRecentFrameCallback && presentedFrame===submittedFrame) || now-lastCaptureAt<42) return;
   const side = Math.min(video.videoWidth, video.videoHeight);
   if (!side) return;
-  previousFrameTime = video.currentTime;
   const longSide=Math.max(video.videoWidth,video.videoHeight);
   const wideCornerFrame=!cornerWorkerFailed && longSide>=850 && longSide>side*1.16;
   const size = wideCornerFrame || (cornerWorkerFailed && preferDetail && side >= 800) ? DETAIL_SIZE : SIZE;
-  const signature=cornerWorkerFailed ? null : currentCameraSignature(true);
+  const observation=currentCameraSignature(!cornerWorkerFailed);
+  const signature=cornerWorkerFailed ? null : observation;
+  const changedTime=previousFrameTime!==video.currentTime;
+  let fingerprint;
+  if (!hasRecentFrameCallback && !changedTime) {
+    fingerprint=snapshotFingerprint(signaturePixels,96);
+    if (fingerprint===submittedPixels) return;
+  }
   if (signature && confirmedSignature) {
     if (!sameStillFrame(signature,confirmedSignature)) confirmedSignature=null;
     else if (now-confirmedAt<350) return;
@@ -2186,15 +2252,30 @@ function scan() {
   }
   blurWaitAt=null;
   lastCaptureAt=now;
+  previousFrameTime=video.currentTime;
+  submittedFrame=presentedFrame;
+  submittedPixels=fingerprint ?? snapshotFingerprint(signaturePixels,96);
   if (signature) previousSharpness=Math.max(frameSharpness,.85*previousSharpness);
   const target = cameraPixels(size);
   drawScannerFrame(target,video,video.videoWidth,video.videoHeight,size);
   const rgba = target.getImageData(0, 0, size, size).data;
+  captureTime=performance.now();
+  if (diagnostics) { debugSent++; updateScannerDiagnostics(); }
   scannerWorker ??= makeScannerWorker();
   if (scannerWorker) {
     pendingFrame = true;
     captureSignature = signature;
     captureTime = performance.now();
+    const workingWorker=scannerWorker;
+    frameWatchdog=setTimeout(()=>{
+      if (workingWorker!==scannerWorker || !pendingFrame) return;
+      workerUnavailable=true;
+      releaseScanner();
+      cornerWorkerFailed=true;
+      if (diagnostics) { debugEngine="model timed out"; updateScannerDiagnostics(); }
+      setStatus("Using basic scanner");
+      scan();
+    },12000);
     scannerWorker.postMessage({width:video.videoWidth,height:video.videoHeight,bytes:rgba.buffer, generation, size}, [rgba.buffer]);
   } else {
     processScan(scanImage(rgba,size),size);
@@ -2261,6 +2342,8 @@ async function startCamera() {
         scan();
       },10000);
     }
+    debugSent=debugReceived=debugDuration=0;
+    debugRanks=""; debugEngine="starting";
     video.srcObject = stream;
     await video.play();
     if (request !== generation) return;
@@ -2269,6 +2352,7 @@ async function startCamera() {
     camera.classList.add("active");
     if (document.activeElement === toggle) closeCamera.focus();
     if (track.muted) setStatus("Waiting for the camera signal.");
+    watchVideoFrames(request);
     timer = setInterval(scan, 33);
     scan();
   } catch (error) {
