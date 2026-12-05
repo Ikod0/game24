@@ -513,8 +513,11 @@ async function scanCornerStream(rgba,side,width,height) {
     const hand=cornerHand(direct,.53,!detail && direct===visible);
     // Verify a clear single-corner read using a second view of each printed
     // rank from the same captured frame, before the hand can move.
-    if (!hand.paired && !detail && direct.every(card=>card.score>=.78) &&
-        await confirmCornerDetails(rgba,side,direct)) hand.paired=true;
+    const key=rankKey(hand.found);
+    if (!hand.paired && !detail && state.lastDetailKey!==key && direct.every(card=>card.score>=.78)) {
+      state.lastDetailKey=key;
+      if (await confirmCornerDetails(rgba,side,direct)) hand.paired=true;
+    }
     return report(hand);
   }
   if (quickPortrait) state.triedQuickPortrait=true;
@@ -1995,6 +1998,7 @@ const signatureFrame=document.createElement("canvas");
 signatureFrame.width=signatureFrame.height=96;
 const signaturePixels=signatureFrame.getContext("2d",{willReadFrequently:true});
 let captureSignature, captureTime=0, confirmedSignature, confirmedAt=0;
+let frameSharpness=0, previousSharpness=0, blurWaitAt=null;
 function sameStillFrame(current, previous) {
   let total=0;
   for (let i=0;i<current.length;i++) {
@@ -2004,9 +2008,25 @@ function sameStillFrame(current, previous) {
   }
   return total<=1.5*current.length;
 }
-function currentCameraSignature() {
+function currentCameraSignature(measureSharpness=false) {
   drawScannerFrame(signaturePixels,video,video.videoWidth,video.videoHeight,96);
-  return cornerSceneSample(signaturePixels.getImageData(0,0,96,96).data,96);
+  const rgba=signaturePixels.getImageData(0,0,96,96).data;
+  if (measureSharpness) {
+    // Stay inside the actual feed, away from the letterbox boundary.
+    const long=Math.max(video.videoWidth,video.videoHeight);
+    const marginX=Math.ceil(48*(1-video.videoWidth/long))+3;
+    const marginY=Math.ceil(48*(1-video.videoHeight/long))+3;
+    const light=at=>(rgba[at]*54+rgba[at+1]*183+rgba[at+2]*19)/256;
+    let detail=0, samples=0;
+    for (let y=marginY;y<96-marginY;y+=2) for (let x=marginX;x<96-marginX;x+=2) {
+      const at=(y*96+x)*4;
+      const response=4*light(at)-light(at-4)-light(at+4)-light(at-384)-light(at+384);
+      detail+=Math.min(96,Math.abs(response));
+      samples++;
+    }
+    frameSharpness=samples?detail/samples:0;
+  }
+  return cornerSceneSample(rgba,96);
 }
 
 let cornerWorkerFailed = false, scannerStartupTimer;
@@ -2018,6 +2038,8 @@ function releaseScanner() {
   cornerWorkerFailed = false;
   captureSignature = null;
   confirmedSignature = null;
+  previousSharpness = 0;
+  blurWaitAt = null;
   scannerWorker?.terminate();
   scannerWorker = null;
   pendingFrame = false;
@@ -2143,19 +2165,28 @@ function cameraPixels(size) {
 function scan() {
   if (!stream || !camera.classList.contains("live") || video.readyState < 2 || video.paused) return;
   const now = performance.now();
-  if (pendingFrame || previousFrameTime === video.currentTime || now - lastCaptureAt < 66) return;
+  if (pendingFrame || previousFrameTime === video.currentTime || now - lastCaptureAt < 42) return;
   const side = Math.min(video.videoWidth, video.videoHeight);
   if (!side) return;
   previousFrameTime = video.currentTime;
-  lastCaptureAt = now;
   const longSide=Math.max(video.videoWidth,video.videoHeight);
   const wideCornerFrame=!cornerWorkerFailed && longSide>=850 && longSide>side*1.16;
   const size = wideCornerFrame || (cornerWorkerFailed && preferDetail && side >= 800) ? DETAIL_SIZE : SIZE;
-  const signature=cornerWorkerFailed ? null : currentCameraSignature();
+  const signature=cornerWorkerFailed ? null : currentCameraSignature(true);
   if (signature && confirmedSignature) {
     if (!sameStillFrame(signature,confirmedSignature)) confirmedSignature=null;
     else if (now-confirmedAt<350) return;
   }
+  // Give a sudden blur drop one short chance to clear. A dark or still
+  // scene always gets a snapshot once the time limit expires.
+  if (signature && captureSignature && !sameScene(signature,captureSignature) &&
+      previousSharpness>=4 && frameSharpness<.71*previousSharpness) {
+    blurWaitAt ??= now;
+    if (now-blurWaitAt<70) return;
+  }
+  blurWaitAt=null;
+  lastCaptureAt=now;
+  if (signature) previousSharpness=Math.max(frameSharpness,.85*previousSharpness);
   const target = cameraPixels(size);
   drawScannerFrame(target,video,video.videoWidth,video.videoHeight,size);
   const rgba = target.getImageData(0, 0, size, size).data;
@@ -2238,7 +2269,7 @@ async function startCamera() {
     camera.classList.add("active");
     if (document.activeElement === toggle) closeCamera.focus();
     if (track.muted) setStatus("Waiting for the camera signal.");
-    timer = setInterval(scan, 66);
+    timer = setInterval(scan, 33);
     scan();
   } catch (error) {
     if (request !== generation) return;
