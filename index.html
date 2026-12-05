@@ -500,25 +500,30 @@ async function scanCornerStream(rgba,side,width,height) {
   const crop=quickPortrait?[middle,middle,extent]:detail?state.detailViews[slot-detailStart]:
     tiled?state.crops[landscape?slot-1-detailCount:slot]:undefined;
   const points=await inferCorners(rgba,side,turns,!tiled && slot===3?contrastLookup(rgba):undefined,
-                                  crop,quickPortrait?384:undefined);
+                                  crop,quickPortrait?352:undefined);
   const visible=cornerCards(points);
   const direct=foregroundCornerGroup(visible);
   if (full && direct.filter(card=>card.score>=.43).length<=2) {
     state.detailViews ??= cornerDetailViews(scene,side,width,height);
   }
   const next=(slot+1)%(4+(state.detailViews?.length ?? 0));
-  if (strongCornerHand(direct)) {
+  const latest=cornerHand(direct,.53,!detail && direct===visible);
+  if (!latest.paired && !detail && latest.complete && direct.length===4) {
+    // When every rank has a credible match, use a small second view of
+    // the same snapshot instead of requiring another full camera frame.
+    const key=rankKey(latest.found);
+    const weakest=Math.min(...direct.map(card=>card.score));
+    const minimum=direct===visible?.64:.78;
+    if (weakest>=minimum && (state.lastDetailKey!==key || weakest>=state.lastDetailScore+.08)) {
+      state.lastDetailKey=key;
+      state.lastDetailScore=weakest;
+      if (await confirmCornerDetails(rgba,side,direct)) latest.paired=true;
+    }
+  }
+  if (strongCornerHand(direct) || latest.paired) {
     state.passes.clear();
     if (detail) state.step=next;
-    const hand=cornerHand(direct,.53,!detail && direct===visible);
-    // Verify a clear single-corner read using a second view of each printed
-    // rank from the same captured frame, before the hand can move.
-    const key=rankKey(hand.found);
-    if (!hand.paired && !detail && state.lastDetailKey!==key && direct.every(card=>card.score>=.78)) {
-      state.lastDetailKey=key;
-      if (await confirmCornerDetails(rgba,side,direct)) hand.paired=true;
-    }
-    return report(hand);
+    return report(latest);
   }
   if (quickPortrait) state.triedQuickPortrait=true;
   else state.step=next;
@@ -530,8 +535,6 @@ async function scanCornerStream(rgba,side,width,height) {
   state.passes.set(quickPortrait?-1:slot,{time:now,points});
   const combined=cornerCards(combineCornerViews([...state.passes.values()].map(pass=>pass.points)));
   const hand=cornerHand(foregroundCornerGroup(combined),state.passes.size>1?.46:.53);
-  const latest=cornerHand(direct,.53,!detail && direct===visible);
-  if (latest.paired) return report(latest);
   // Cached views can corroborate an incomplete view of the current hand.
   // A complete contradictory read gets checked by the camera's confirmation window.
   if (latest.complete && rankKey(latest.found)!==rankKey(hand.found)) return report(latest);
