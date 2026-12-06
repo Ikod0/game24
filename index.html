@@ -9,7 +9,7 @@
 :root{color-scheme:light;font:100%/1.5 system-ui,sans-serif;--line:#cecece;--text:#202020;--muted:#626262;--accent:#363636}
 *{box-sizing:border-box}
 body{margin:0;background:#f4f4f4;color:var(--text)}
-main{width:min(100% - 2rem,32rem);margin:auto;padding:clamp(1.5rem,5vw,2.75rem) 0 2rem}
+main{width:min(100% - 2rem,32rem);margin:auto;padding:clamp(1.5rem,5vw,2.75rem) 0 2.5rem}
 header{display:grid;place-items:center;margin-bottom:1rem}
 h1,h2,p{margin:0}
 .mark{display:grid;place-items:center;width:3.2rem;min-height:0;aspect-ratio:1;padding:0;border:0;border-radius:.9rem;background:#363636;color:#fff;font-size:1.38rem;font-weight:850;transform:rotate(-6deg)}
@@ -27,6 +27,7 @@ video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .frame{position:absolute;inset:.85rem;border:1px dashed #fff6;border-radius:.9rem}
 #status{color:var(--muted);font-size:.9rem;margin-top:.3rem}
 #status:empty{margin:0}
+#build-id{position:fixed;z-index:2;right:max(.65rem,env(safe-area-inset-right));bottom:max(.4rem,env(safe-area-inset-bottom));padding:.12rem .35rem;border-radius:.25rem;background:#f4f4f4f5;color:#626262;font:500 .72rem/1.35 ui-monospace,Consolas,monospace}
 button{font:inherit;cursor:pointer;min-height:2.75rem;border:1px solid transparent;padding:.45rem .9rem;border-radius:.7rem;font-weight:700;background:var(--accent);color:white}
 button:disabled{opacity:.65;cursor:progress}
 button:focus-visible{outline:2px solid #606060;outline-offset:3px}
@@ -59,12 +60,13 @@ li span{color:var(--accent)}
   </div>
   <button id="close" type="button" aria-label="Turn off camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
 </div>
+<p id="status" role="status"></p>
 <section aria-labelledby="solutions-heading">
   <div class="result-head"><h2 id="solutions-heading">Solutions<span id="solution-count"></span></h2><div id="cards" role="group" aria-label="Card ranks. Select a rank to edit."></div></div>
-  <p id="status" role="status"></p>
   <ul id="solutions" aria-label="Expressions that make 24"></ul>
 </section>
 </main>
+<footer id="build-id" aria-label="Game 24 build">Build local</footer>
 <script>
 "use strict";
 
@@ -2019,7 +2021,11 @@ const signaturePixels=signatureFrame.getContext("2d",{willReadFrequently:true});
 let captureSignature, captureTime=0, confirmedSignature, confirmedAt=0;
 let frameSharpness=0, previousSharpness=0, blurWaitAt=null;
 let videoFrameRequest, presentedFrame=0, submittedFrame=0, framePresentedAt=-Infinity;
-let submittedPixels, frameWatchdog;
+let submittedPixels, frameWatchdog, scannerNoticeTimer;
+let scannerReplied=false;
+const firstFrameNotice="Waiting for camera frames…";
+const firstScanNotice="Waiting for the scanner’s first read…";
+const scanningNotice="Searching for a four-card hand…";
 const diagnosticsEnabled=new URLSearchParams(location.search).get("debug")==="1";
 const diagnostics=diagnosticsEnabled?document.createElement("p"):null;
 let debugSent=0, debugReceived=0, debugRanks="", debugDuration=0, debugEngine="starting";
@@ -2100,6 +2106,7 @@ function releaseScanner() {
   previousSharpness = 0;
   blurWaitAt = null;
   clearTimeout(frameWatchdog);
+  clearTimeout(scannerNoticeTimer);
   if (videoFrameRequest!==undefined) video.cancelVideoFrameCallback?.(videoFrameRequest);
   videoFrameRequest=undefined;
   submittedPixels=undefined;
@@ -2155,6 +2162,13 @@ function makeScannerWorker() {
         clearTimeout(scannerStartupTimer);
         cornerWorkerFailed = data.engine === "fallback";
         setStatus(cornerWorkerFailed ? "Using basic scanner" : "");
+        if (!cornerWorkerFailed) {
+          scannerNoticeTimer=setTimeout(()=>{
+            if (worker!==scannerWorker || !camera.classList.contains("live") ||
+                displayedRanks.length || status.textContent) return;
+            setStatus(scannerReplied ? scanningNotice : captureTime ? firstScanNotice : firstFrameNotice);
+          },4000);
+        }
         if (diagnostics) {
           debugEngine=cornerWorkerFailed?"basic scanner":"model ready";
           updateScannerDiagnostics();
@@ -2197,6 +2211,8 @@ function processScan(result, size) {
     updateScannerDiagnostics();
   }
   if (result.cornerModel) {
+    scannerReplied=true;
+    if (status.textContent===firstFrameNotice || status.textContent===firstScanNotice) setStatus(scanningNotice);
     const current=currentCameraSignature();
     // Inference replies arrive in capture order. A confirmed hand can
     // finish processing just after the camera moves away from it.
@@ -2362,6 +2378,7 @@ async function startCamera() {
       },10000);
     }
     debugSent=debugReceived=debugDuration=0;
+    scannerReplied=false; captureTime=0;
     debugRanks=""; debugEngine="starting";
     video.srcObject = stream;
     await video.play();
