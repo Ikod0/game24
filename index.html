@@ -66,7 +66,7 @@ li span{color:var(--accent)}
   <ul id="solutions" aria-label="Expressions that make 24"></ul>
 </section>
 </main>
-<footer id="build-id" aria-label="Game 24 build">Build 00bd923</footer>
+<footer id="build-id" aria-label="Game 24 build">Build local</footer>
 <script>
 "use strict";
 
@@ -594,7 +594,7 @@ async function scanCornerStream(rgba,side,width,height) {
   if (localized) {
     state.passes.clear();
     if (detail || retry) state.step=next;
-    return report({...cornerHand(direct),paired:true,localizedRanks:true});
+    return report({...cornerHand(direct),paired:true,localizedRanks:true,directRead:true});
   }
   if (strongCornerHand(direct)) {
     state.passes.clear();
@@ -612,7 +612,7 @@ async function scanCornerStream(rgba,side,width,height) {
         cornerDetailUnavailable=true;
       }
     }
-    return report(hand);
+    return report({...hand,directRead:true});
   }
   if (!retry && direct.length>=2 && direct.length<=4) {
     const strength=direct.reduce((sum,card)=>sum+Math.max(0,card.score-.38),0);
@@ -632,7 +632,7 @@ async function scanCornerStream(rgba,side,width,height) {
   state.passes.set(quickPortrait?-1:slot,{time:now,points});
   const combined=cornerCards(combineCornerViews([...state.passes.values()].map(pass=>pass.points)));
   const hand=cornerHand(foregroundCornerGroup(combined),state.passes.size>1?.46:.53);
-  const latest=cornerHand(direct,.53,!detail && !retry && direct===visible);
+  const latest={...cornerHand(direct,.53,!detail && !retry && direct===visible),directRead:true};
   if (latest.paired) return report(latest);
   // Cached views can corroborate an incomplete view of the current hand.
   // A complete contradictory read gets checked by the camera's confirmation window.
@@ -2103,6 +2103,7 @@ const signatureFrame=document.createElement("canvas");
 signatureFrame.width=signatureFrame.height=96;
 const signaturePixels=signatureFrame.getContext("2d",{willReadFrequently:true});
 let captureSignature, captureTime=0, confirmedSignature, confirmedAt=0;
+let delayedHand;
 let frameSharpness=0, previousSharpness=0, blurWaitAt=null;
 let videoFrameRequest, presentedFrame=0, submittedFrame=0, framePresentedAt=-Infinity;
 let submittedPixels, frameWatchdog, scannerNoticeTimer;
@@ -2178,6 +2179,7 @@ function currentCameraSignature(measureSharpness=false) {
   return cornerSceneSample(rgba,96);
 }
 
+
 let cornerWorkerFailed = false, scannerStartupTimer;
 let scannerWorker, pendingFrame = false, workerUnavailable = false, previousFrameTime = -1;
 let lastCaptureAt = -Infinity;
@@ -2186,6 +2188,7 @@ function releaseScanner() {
   clearTimeout(scannerStartupTimer);
   cornerWorkerFailed = false;
   captureSignature = null;
+  delayedHand = undefined;
   confirmedSignature = null;
   previousSharpness = 0;
   blurWaitAt = null;
@@ -2298,10 +2301,22 @@ function processScan(result, size) {
     scannerReplied=true;
     if (status.textContent===firstFrameNotice || status.textContent===firstScanNotice) setStatus(scanningNotice);
     const current=currentCameraSignature();
-    // Inference replies arrive in capture order. A confirmed hand can
-    // finish processing just after the camera moves away from it.
-    if (captureSignature && !sameScene(current,captureSignature) &&
-        (!result.complete || performance.now()-captureTime>1600)) return;
+    // A single late result cannot confirm a hand after the scene has moved.
+    // Two consecutive strong reads from distinct captured frames can.
+    const moved=captureSignature && !sameScene(current,captureSignature);
+    const late=moved && performance.now()-captureTime>1600;
+    const previousDelayed=delayedHand;
+    delayedHand=undefined;
+    if (moved && !result.complete) return;
+    if (late) {
+      if (!result.directRead || result.found.length!==4 ||
+          (!result.paired && !result.found.every(card=>card.evidence===3))) return;
+      const key=rankKey(result.found);
+      delayedHand={key,time:captureTime};
+      const gap=captureTime-(previousDelayed?.time ?? captureTime);
+      if (previousDelayed?.key!==key || gap<65 || gap>6400) return;
+      result={...result,paired:true};
+    }
     if (result.modelScanned === false) recentHands = [];
     else if (result.sceneChanged && result.complete) {
       const key=rankKey(result.found);
