@@ -66,7 +66,7 @@ li span{color:var(--accent)}
   <ul id="solutions" aria-label="Expressions that make 24"></ul>
 </section>
 </main>
-<footer id="build-id" aria-label="Game 24 build">Build 3ddfe9f</footer>
+<footer id="build-id" aria-label="Game 24 build">Build local</footer>
 <script>
 "use strict";
 
@@ -400,34 +400,49 @@ function localizedRankInput(rgba,side,cards) {
   return new self.ort.Tensor("float32",pixels,[cards.length,1,size,size]);
 }
 
-async function confirmLocalizedRanks(rgba,side,cards) {
-  if (!CORNER_RANK_WEIGHTS) return false;
+function localizedRankEvidence(logits,cards) {
+  const three=CORNER_RANKS.indexOf("3"), five=CORNER_RANKS.indexOf("5");
+  const disputed=[], supportedFives=[];
+  const confidence=cards.map((card,i)=>{
+    const offset=i*CORNER_RANKS.length;
+    const scores=logits.subarray(offset,offset+CORNER_RANKS.length);
+    const max=Math.max(...scores);
+    const weights=scores.map(value=>Math.exp(value-max));
+    const total=weights.reduce((sum,value)=>sum+value,0);
+    if (card.rank===5 && weights[three]/total>=.90 && weights[five]/total<=.05) disputed.push(card);
+    if (card.rank===5 && weights[five]/total>=.92) supportedFives.push(card);
+    return weights[CORNER_RANKS.indexOf(card.card.slice(0,-1))]/total;
+  });
+  return {disputed,supportedFives,confirmed:confidence.every(value=>value>=.77) &&
+    confidence.reduce((sum,value)=>sum+value,0)>=.94*cards.length};
+}
+
+function disputedFivesInView(disputes,cards,evidence) {
+  for (const card of evidence?.supportedFives ?? []) disputes.delete(card.card);
+  for (const card of evidence?.disputed ?? []) disputes.add(card.card);
+  return cards.filter(card=>disputes.has(card.card));
+}
+
+async function readLocalizedRanks(rgba,side,cards) {
+  if (!CORNER_RANK_WEIGHTS) return null;
   const input=localizedRankInput(rgba,side,cards);
-  if (!input) return false;
+  if (!input) return null;
   try {
     const model=await cornerRankPromise;
-    if (!model) return false;
+    if (!model) return null;
     const outputs=await model.run({[model.inputNames[0]]:input});
     const output=outputs[model.outputNames[0]];
     try {
-      const confidence=cards.map((card,i)=>{
-        const offset=i*CORNER_RANKS.length;
-        const target=output.data[offset+CORNER_RANKS.indexOf(card.card.slice(0,-1))];
-        let total=0;
-        for (let j=0;j<CORNER_RANKS.length;j++) total+=Math.exp(output.data[offset+j]-target);
-        return 1/total;
-      });
-      return confidence.every(value=>value>=.77) &&
-        confidence.reduce((sum,value)=>sum+value,0)>=.94*cards.length;
+      return localizedRankEvidence(output.data,cards);
     } finally { output.dispose(); }
   } catch {
     // The full-size detector still works if the optional rank model cannot load.
-    return false;
+    return null;
   } finally { input.dispose(); }
 }
 
 async function confirmCornerDetails(rgba,side,cards) {
-  const tile=96, width=2*tile, tileArea=tile*tile, area=width*width;
+  const tile=80, width=2*tile, tileArea=tile*tile, area=width*width;
   const pixels=new Float32Array(3*area);
   for (const [i,card] of cards.entries()) {
     const [left,top,right,bottom]=card.box;
@@ -562,7 +577,7 @@ function distantCornerView(cards,side,width,height) {
   ];
 }
 
-async function scanCornerStream(rgba,side,width,height) {
+async function scanCornerStream(rgba,side,width,height,confirmedKey) {
   const scene=cornerSceneSample(rgba,side), now=performance.now();
   if (Math.max(...scene)-Math.min(...scene)<13) {
     cornerStreamState=null;
@@ -571,7 +586,7 @@ async function scanCornerStream(rgba,side,width,height) {
   const changed=!cornerStreamState || cornerStreamState.width!==width || cornerStreamState.height!==height ||
       cornerStreamState.side!==side || !sameScene(scene,cornerStreamState.scene);
   if (changed) {
-    cornerStreamState={scene,width,height,side,step:0,passes:new Map(),
+    cornerStreamState={scene,width,height,side,step:0,passes:new Map(),disputedFives:new Set(),
                        crops:cornerViewports(scene,side,width,height)};
   }
   const state=cornerStreamState;
@@ -596,48 +611,75 @@ async function scanCornerStream(rgba,side,width,height) {
   const middle=Math.round((side-extent)/2);
   const crop=focus ?? (retry?state.retryCrop:quickPortrait?[middle,middle,extent]:detail?state.detailViews[slot-detailStart]:
     tiled?state.crops[landscape?slot-1-detailCount:slot]:undefined);
+  // Use the cheaper tile only after the previous view saw readable-sized marks.
+  const smallerTile=crop && !retry && !detail && state.readableMarks && crop[2]<=side*.70;
+  const modelSide=focus || quickPortrait?320:smallerTile?384:undefined;
   const points=await inferCorners(rgba,side,focus?0:turns,!tiled && slot===3?contrastLookup(rgba):undefined,
-                                  crop,focus || quickPortrait?320:undefined);
+                                  crop,modelSide);
   const visible=cornerCards(points);
   const direct=foregroundCornerGroup(visible);
+  if (!focus) state.readableMarks=visible.filter(({rank,score,box:[a,b,c,d]})=>
+    rank<=10 && score>=.54 && Math.min(c-a,d-b)>=side*.018).length>=2;
   const corroboratedFocus=focus && state.focusSupport.length>=3 &&
     state.focusSupport.every(card=>direct.some(mark=>mark.card===card));
   if (full && !focus && direct.filter(card=>card.score>=.43).length<=2) {
     state.detailViews ??= cornerDetailViews(scene,side,width,height);
   }
   const next=(slot+1)%(6+(state.detailViews?.length ?? 0));
+  const strong=strongCornerHand(direct);
+  const knownHand=strong && direct===visible && rankKey(direct)===confirmedKey;
+  const retryDisputed=(cards,disputed)=>{
+    state.passes.clear();
+    if (quickPortrait) state.triedQuickPortrait=true;
+    else if (!focus) state.step=next;
+    return report({...cornerHand(cards.filter(card=>!disputed.includes(card))),
+      disputedKey:rankKey(cards)});
+  };
   // The localization pass identifies rank-and-suit regions even when the
   // outline is hidden. Confirm their ranks with a separate small classifier.
   // Every region must come from this frame and belong to a distinct card.
   const rankCheckKey=direct.map(card=>card.card).sort().join(",");
-  let localized=false;
-  if ((!focus || corroboratedFocus) && CORNER_RANK_WEIGHTS && direct===visible && direct.length===4 &&
+  const checkForThree=direct.length===4 && direct.some(card=>card.rank===5);
+  const canConfirm=(!focus || corroboratedFocus) && !knownHand && direct===visible && direct.length===4 &&
       direct.every(card=>card.rank<=10 && card.score>=.59) && !direct.every(card=>card.paired) &&
-      (state.lastRankCheck?.key!==rankCheckKey || now-state.lastRankCheck.time>=700)) {
+      (state.lastRankCheck?.key!==rankCheckKey || now-state.lastRankCheck.time>=700);
+  let localized;
+  if (CORNER_RANK_WEIGHTS && (canConfirm || checkForThree)) {
     state.lastRankCheck={key:rankCheckKey,time:now};
-    localized=await confirmLocalizedRanks(rgba,side,direct);
+    if (canConfirm) localized=await readLocalizedRanks(rgba,side,direct);
+    let evidence=localized;
+    if (!localized && checkForThree) {
+      evidence=await readLocalizedRanks(rgba,side,direct.filter(card=>card.rank===5));
+    }
+    const disputed=disputedFivesInView(state.disputedFives,direct,evidence);
+    if (disputed.length) return retryDisputed(direct,disputed);
   }
-  if (localized) {
+  if (canConfirm && localized?.confirmed) {
     state.passes.clear();
     if (detail || retry) state.step=next;
     return report({...cornerHand(direct),paired:true,localizedRanks:true,directRead:true});
   }
-  if (!focus && strongCornerHand(direct)) {
+  // Four credible but small marks can be checked on the current snapshot
+  // instead of waiting for a full sweep through the remaining camera views.
+  const atlasCutoff=checkForThree?.78:.66;
+  const key=rankKey(direct);
+  if (!knownHand && !focus && !detail && !retry && direct===visible && direct.length===4 &&
+      direct.every(card=>card.rank<=10 && card.score>=atlasCutoff) &&
+      !direct.every(card=>card.paired) && !cornerDetailUnavailable && state.lastDetailKey!==key) {
+    state.lastDetailKey=key;
+    try {
+      if (await confirmCornerDetails(rgba,side,direct)) {
+        state.passes.clear();
+        return report({...cornerHand(direct),paired:true,directRead:true});
+      }
+    } catch {
+      cornerDetailUnavailable=true;
+    }
+  }
+  if (!focus && strong) {
     state.passes.clear();
     if (detail || retry) state.step=next;
     const hand=cornerHand(direct,.53,!detail && !retry && direct===visible);
-    // Verify a clear single-corner read using a second view of each printed
-    // rank from the same captured frame, before the hand can move.
-    const key=rankKey(hand.found);
-    if (!hand.paired && !detail && !retry && !cornerDetailUnavailable && state.lastDetailKey!==key && direct.every(card=>card.score>=.78)) {
-      state.lastDetailKey=key;
-      try {
-        if (await confirmCornerDetails(rgba,side,direct)) hand.paired=true;
-      } catch {
-        // Keep full-frame scanning available if the optional close-up fails.
-        cornerDetailUnavailable=true;
-      }
-    }
     return report({...hand,directRead:true});
   }
   if (!focus && !state.focusTried && !retry) {
@@ -662,7 +704,8 @@ async function scanCornerStream(rgba,side,width,height) {
   }
   state.passes.set(focus?-2:quickPortrait?-1:slot,{time:now,points});
   const combined=cornerCards(combineCornerViews([...state.passes.values()].map(pass=>pass.points)));
-  const hand=cornerHand(foregroundCornerGroup(combined),state.passes.size>1?.46:.53);
+  const combinedCards=foregroundCornerGroup(combined);
+  const hand=cornerHand(combinedCards,state.passes.size>1?.46:.53);
   const latest={...cornerHand(direct,.53,!focus && !detail && !retry && direct===visible),directRead:!focus};
   if (latest.paired) return report(latest);
   // Cached views can corroborate an incomplete view of the current hand.
@@ -676,6 +719,11 @@ async function scanCornerStream(rgba,side,width,height) {
       if (at>=0) { remaining.splice(at,1); agreements++; }
     }
     if (agreements<2) return report(latest);
+    const fives=combinedCards.slice(0,4).filter(card=>card.rank===5 &&
+      !(localized && direct.some(mark=>mark.card===card.card && boxOverlap(mark.box,card.box)>.70)));
+    const verified=fives.length?await readLocalizedRanks(rgba,side,fives):null;
+    const disputed=disputedFivesInView(state.disputedFives,combinedCards.slice(0,4),verified);
+    if (disputed.length) return retryDisputed(combinedCards.slice(0,4),disputed);
   }
   return report(hand);
 }
@@ -2096,9 +2144,12 @@ function acceptScan({found, complete, paired=false}, now = performance.now()) {
   const ranks = found.map(card => card.rank).sort((a,b)=>a-b);
   const key = ranks.join(",");
   const strong = found.every(card=>card.evidence===3);
+  if (key===lastKey) {
+    recentHands=[];
+    return;
+  }
   recentHands.push({key, time:now, strong, paired});
   if (recentHands.length > 7) recentHands.shift();
-  if (key === lastKey) return;
 
   const agreeing = recentHands.filter(reading=>reading.key===key);
   const span = now - agreeing[0].time;
@@ -2112,8 +2163,6 @@ function acceptScan({found, complete, paired=false}, now = performance.now()) {
     (agreeing.length>=2 && span>=65 && agreeing.slice(-2).every(reading=>reading.strong)))));
   if (!fast && (agreeing.length < 3 || agreeing.length / recentHands.length < .60 ||
       (lastKey && span < (disagreeing ? 300 : 200)))) return;
-  if (disagreeing && recentHands.some(reading=>reading.key===lastKey) &&
-      closeSwap && agreeing.length-disagreeing < 2) return;
 
   showSolutions(ranks);
   lastKey = key;
@@ -2261,7 +2310,7 @@ function makeScannerWorker() {
         const rgba = new Uint8ClampedArray(data.bytes);
         let result;
         if (useCornerModel) {
-          try { result = await scanCornerStream(rgba,data.size,data.width,data.height); }
+          try { result = await scanCornerStream(rgba,data.size,data.width,data.height,data.confirmedKey); }
           catch (error) {
             useCornerModel = false;
             console.warn("Game 24 corner model could not start", error);
@@ -2331,6 +2380,7 @@ function processScan(result, size) {
   if (result.cornerModel) {
     scannerReplied=true;
     if (status.textContent===firstFrameNotice || status.textContent===firstScanNotice) setStatus(scanningNotice);
+    if (result.disputedKey) recentHands=recentHands.filter(reading=>reading.key!==result.disputedKey);
     const current=currentCameraSignature();
     // A single late result cannot confirm a hand after the scene has moved.
     // Two consecutive strong reads from distinct captured frames can.
@@ -2441,7 +2491,7 @@ function scan() {
       setStatus("Using basic scanner");
       scan();
     },12000);
-    scannerWorker.postMessage({width:video.videoWidth,height:video.videoHeight,bytes:rgba.buffer, generation, size}, [rgba.buffer]);
+    scannerWorker.postMessage({width:video.videoWidth,height:video.videoHeight,confirmedKey:lastKey,bytes:rgba.buffer, generation, size}, [rgba.buffer]);
   } else {
     processScan(scanImage(rgba,size),size);
   }
