@@ -66,7 +66,7 @@ li span{color:var(--accent)}
   <ul id="solutions" aria-label="Expressions that make 24"></ul>
 </section>
 </main>
-<footer id="build-id" aria-label="Game 24 build">Build 7d0a924</footer>
+<footer id="build-id" aria-label="Game 24 build">Build local</footer>
 <script>
 "use strict";
 
@@ -540,6 +540,28 @@ function cornerDetailViews(scene,side,width,height) {
   });
 }
 
+function distantCornerView(cards,side,width,height) {
+  const marks=cards.filter(card=>card.rank<=10 && card.score>=.40);
+  if (marks.length<2 || marks.length>4) return undefined;
+  const short=side*Math.min(width,height)/Math.max(width,height);
+  const size=marks.map(({box:[a,b,c,d]})=>Math.max(c-a,d-b)).sort((a,b)=>a-b);
+  if (size[Math.floor(size.length/2)]>short*.075) return undefined;
+  const left=Math.min(...marks.map(card=>card.box[0]));
+  const top=Math.min(...marks.map(card=>card.box[1]));
+  const right=Math.max(...marks.map(card=>card.box[2]));
+  const bottom=Math.max(...marks.map(card=>card.box[3]));
+  const reach=Math.max(right-left,bottom-top);
+  const extent=Math.ceil(Math.max(short*.58,reach+short*.23));
+  if (extent>=short*.90) return undefined;
+  const frameWidth=width<height?short:side, frameHeight=height<width?short:side;
+  const x=(side-frameWidth)/2, y=(side-frameHeight)/2;
+  return [
+    Math.round(Math.max(x,Math.min(x+frameWidth-extent,(left+right-extent)/2))),
+    Math.round(Math.max(y,Math.min(y+frameHeight-extent,(top+bottom-extent)/2))),
+    extent,
+  ];
+}
+
 async function scanCornerStream(rgba,side,width,height) {
   const scene=cornerSceneSample(rgba,side), now=performance.now();
   if (Math.max(...scene)-Math.min(...scene)<13) {
@@ -566,17 +588,21 @@ async function scanCornerStream(rgba,side,width,height) {
   const detailCount=state.detailViews?.length ?? 0;
   const detailStart=landscape?1:4;
   const detail=slot>=detailStart && slot<detailStart+detailCount;
-  const quickPortrait=tiled && height>width && slot===0 && !state.triedQuickPortrait &&
+  const focus=state.focusCrop;
+  state.focusCrop=undefined;
+  const quickPortrait=!focus && tiled && height>width && slot===0 && !state.triedQuickPortrait &&
     (CORNER_RESOURCES.inputSize ?? 448)>=448;
   const extent=Math.round(side*width/height);
   const middle=Math.round((side-extent)/2);
-  const crop=retry?state.retryCrop:quickPortrait?[middle,middle,extent]:detail?state.detailViews[slot-detailStart]:
-    tiled?state.crops[landscape?slot-1-detailCount:slot]:undefined;
-  const points=await inferCorners(rgba,side,turns,!tiled && slot===3?contrastLookup(rgba):undefined,
-                                  crop,quickPortrait?384:undefined);
+  const crop=focus ?? (retry?state.retryCrop:quickPortrait?[middle,middle,extent]:detail?state.detailViews[slot-detailStart]:
+    tiled?state.crops[landscape?slot-1-detailCount:slot]:undefined);
+  const points=await inferCorners(rgba,side,focus?0:turns,!tiled && slot===3?contrastLookup(rgba):undefined,
+                                  crop,focus || quickPortrait?320:undefined);
   const visible=cornerCards(points);
   const direct=foregroundCornerGroup(visible);
-  if (full && direct.filter(card=>card.score>=.43).length<=2) {
+  const corroboratedFocus=focus && state.focusSupport.length>=3 &&
+    state.focusSupport.every(card=>direct.some(mark=>mark.card===card));
+  if (full && !focus && direct.filter(card=>card.score>=.43).length<=2) {
     state.detailViews ??= cornerDetailViews(scene,side,width,height);
   }
   const next=(slot+1)%(6+(state.detailViews?.length ?? 0));
@@ -585,7 +611,7 @@ async function scanCornerStream(rgba,side,width,height) {
   // Every region must come from this frame and belong to a distinct card.
   const rankCheckKey=direct.map(card=>card.card).sort().join(",");
   let localized=false;
-  if (CORNER_RANK_WEIGHTS && direct===visible && direct.length===4 &&
+  if ((!focus || corroboratedFocus) && CORNER_RANK_WEIGHTS && direct===visible && direct.length===4 &&
       direct.every(card=>card.rank<=10 && card.score>=.59) && !direct.every(card=>card.paired) &&
       (state.lastRankCheck?.key!==rankCheckKey || now-state.lastRankCheck.time>=700)) {
     state.lastRankCheck={key:rankCheckKey,time:now};
@@ -596,7 +622,7 @@ async function scanCornerStream(rgba,side,width,height) {
     if (detail || retry) state.step=next;
     return report({...cornerHand(direct),paired:true,localizedRanks:true,directRead:true});
   }
-  if (strongCornerHand(direct)) {
+  if (!focus && strongCornerHand(direct)) {
     state.passes.clear();
     if (detail || retry) state.step=next;
     const hand=cornerHand(direct,.53,!detail && !retry && direct===visible);
@@ -614,7 +640,12 @@ async function scanCornerStream(rgba,side,width,height) {
     }
     return report({...hand,directRead:true});
   }
-  if (!retry && direct.length>=2 && direct.length<=4) {
+  if (!focus && !state.focusTried && !retry) {
+    state.focusCrop=distantCornerView(direct,side,width,height);
+    state.focusTried=Boolean(state.focusCrop);
+    if (state.focusCrop) state.focusSupport=visible.filter(card=>card.score>=.48).map(card=>card.card);
+  }
+  if (!focus && !retry && direct.length>=2 && direct.length<=4) {
     const strength=direct.reduce((sum,card)=>sum+Math.max(0,card.score-.38),0);
     if (strength>(state.retryStrength ?? 0)) {
       state.retryStrength=strength;
@@ -622,17 +653,17 @@ async function scanCornerStream(rgba,side,width,height) {
     }
   }
   if (quickPortrait) state.triedQuickPortrait=true;
-  else state.step=next;
+  else if (!focus) state.step=next;
   for (const [view,pass] of state.passes) {
-    if (now-pass.time>6400) state.passes.delete(view);
+    if (now-pass.time>9000) state.passes.delete(view);
     else pass.points=pass.points.filter(old=>!points.some(hit=>
       !retry && hit.card!==old.card && hit.score>=.52 &&
       hit.score>=old.score-.03 && boxOverlap(hit.box,old.box)>.28));
   }
-  state.passes.set(quickPortrait?-1:slot,{time:now,points});
+  state.passes.set(focus?-2:quickPortrait?-1:slot,{time:now,points});
   const combined=cornerCards(combineCornerViews([...state.passes.values()].map(pass=>pass.points)));
   const hand=cornerHand(foregroundCornerGroup(combined),state.passes.size>1?.46:.53);
-  const latest={...cornerHand(direct,.53,!detail && !retry && direct===visible),directRead:true};
+  const latest={...cornerHand(direct,.53,!focus && !detail && !retry && direct===visible),directRead:!focus};
   if (latest.paired) return report(latest);
   // Cached views can corroborate an incomplete view of the current hand.
   // A complete contradictory read gets checked by the camera's confirmation window.
