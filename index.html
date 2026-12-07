@@ -27,7 +27,9 @@ video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .frame{position:absolute;inset:.85rem;border:1px dashed #fff6;border-radius:.9rem}
 #status{color:var(--muted);font-size:.9rem;margin-top:.3rem}
 #status:empty{margin:0}
-#build-id{position:fixed;z-index:2;right:max(.65rem,env(safe-area-inset-right));bottom:max(.4rem,env(safe-area-inset-bottom));padding:.12rem .35rem;border-radius:.25rem;background:#f4f4f4f5;color:#626262;font:500 .72rem/1.35 ui-monospace,Consolas,monospace}
+#build-id{position:fixed;z-index:2;right:max(.65rem,env(safe-area-inset-right));bottom:max(.4rem,env(safe-area-inset-bottom));min-height:0;padding:.12rem .35rem;border-radius:.25rem;background:#f4f4f4f5;color:#626262;font:500 .72rem/1.35 ui-monospace,Consolas,monospace;touch-action:manipulation;user-select:none}
+#build-id[aria-pressed=true]{background:#363636;color:#fff}
+#camera-diagnostics{font-size:.85rem;color:#686868;overflow-wrap:anywhere}
 button{font:inherit;cursor:pointer;min-height:2.75rem;border:1px solid transparent;padding:.45rem .9rem;border-radius:.7rem;font-weight:700;background:var(--accent);color:white}
 button:disabled{opacity:.65;cursor:progress}
 button:focus-visible{outline:2px solid #606060;outline-offset:3px}
@@ -60,13 +62,13 @@ li span{color:var(--accent)}
   </div>
   <button id="close" type="button" aria-label="Turn off camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
 </div>
-<p id="status" role="status"></p>
+<p id="status" role="status" hidden></p>
 <section aria-labelledby="solutions-heading">
   <div class="result-head"><h2 id="solutions-heading">Solutions<span id="solution-count"></span></h2><div id="cards" role="group" aria-label="Card ranks. Select a rank to edit."></div></div>
   <ul id="solutions" aria-label="Expressions that make 24"></ul>
 </section>
 </main>
-<footer id="build-id" aria-label="Game 24 build">Build 28e13cd</footer>
+<button id="build-id" type="button" aria-label="Game 24 build" aria-pressed="false">Build local</button>
 <script>
 "use strict";
 
@@ -577,9 +579,55 @@ function distantCornerView(cards,side,width,height) {
   ];
 }
 
+function complementaryCornerView(scene,side,width,height,cards) {
+  const marks=cards.filter(card=>card.rank<=10 && card.score>=.48);
+  if (!marks.length || marks.length>=4) return undefined;
+  const short=side*Math.min(width,height)/Math.max(width,height);
+  const frameWidth=width<height?short:side, frameHeight=height<width?short:side;
+  const left=(side-frameWidth)/2, top=(side-frameHeight)/2;
+  const extent=Math.round(short*.70);
+  let best, bestScore=0;
+  for (const x of [Math.ceil(left),Math.floor(left+frameWidth-extent)]) {
+    for (const y of [Math.ceil(top),Math.floor(top+frameHeight-extent)]) {
+      const crop=[x,y,extent];
+      // Region selection uses coarse detail, with a penalty for re-reading a
+      // corner that the wider scans have already found.
+      const known=marks.filter(card=>cornerInView(card.box,crop)).length;
+      if (known===marks.length) continue;
+      let detail=0, samples=0;
+      for (let row=0;row<23;row++) for (let col=0;col<23;col++) {
+        const px=(col+.5)*side/24, py=(row+.5)*side/24;
+        if (px<x || px>=x+extent-side/24 || py<y || py>=y+extent-side/24) continue;
+        const at=row*24+col;
+        detail+=Math.min(48,Math.abs(scene[at]-scene[at+1])+Math.abs(scene[at]-scene[at+24]));
+        samples++;
+      }
+      const score=detail/Math.max(1,samples)/(1+known);
+      if (score>bestScore) { bestScore=score; best=crop; }
+    }
+  }
+  return best;
+}
+
+function cornerInView([left,top,right,bottom],[x,y,extent]) {
+  const cx=(left+right)/2, cy=(top+bottom)/2;
+  return cx>=x && cx<=x+extent && cy>=y && cy<=y+extent;
+}
+
+function corroboratesSpread(current,combined,crop) {
+  // A tile can corroborate a spread with just one fresh corner when the
+  // remaining corners are outside that tile and the tile has no conflict.
+  if (!crop || combined.length!==4 || combined.some(card=>card.rank>10 || card.score<.54)) return false;
+  const observed=current.filter(card=>card.score>=.50);
+  return observed.some(card=>card.score>=.60) &&
+    observed.every(card=>combined.some(mark=>mark.card===card.card)) &&
+    combined.every(card=>observed.some(mark=>mark.card===card.card) || !cornerInView(card.box,crop));
+}
+
 async function scanCornerStream(rgba,side,width,height,confirmedKey) {
   const scene=cornerSceneSample(rgba,side), now=performance.now();
-  if (Math.max(...scene)-Math.min(...scene)<13) {
+  const brightest=Math.max(...scene);
+  if (brightest-Math.min(...scene)<13) {
     cornerStreamState=null;
     return {...cornerHand([]),modelScanned:false};
   }
@@ -604,25 +652,28 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
   const detailStart=landscape?1:4;
   const detail=slot>=detailStart && slot<detailStart+detailCount;
   const focus=state.focusCrop;
+  const coverage=state.coverageCrop;
+  const auxiliary=focus || coverage;
   state.focusCrop=undefined;
-  const quickPortrait=!focus && tiled && height>width && slot===0 && !state.triedQuickPortrait &&
+  state.coverageCrop=undefined;
+  const quickPortrait=!auxiliary && tiled && height>width && slot===0 && !state.triedQuickPortrait &&
     (CORNER_RESOURCES.inputSize ?? 448)>=448;
   const extent=Math.round(side*width/height);
   const middle=Math.round((side-extent)/2);
-  const crop=focus ?? (retry?state.retryCrop:quickPortrait?[middle,middle,extent]:detail?state.detailViews[slot-detailStart]:
+  const crop=auxiliary ?? (retry?state.retryCrop:quickPortrait?[middle,middle,extent]:detail?state.detailViews[slot-detailStart]:
     tiled?state.crops[landscape?slot-1-detailCount:slot]:undefined);
   // Use the cheaper tile only after the previous view saw readable-sized marks.
   const smallerTile=crop && !retry && !detail && state.readableMarks && crop[2]<=side*.70;
-  const modelSide=focus || quickPortrait?320:smallerTile?384:undefined;
-  const points=await inferCorners(rgba,side,focus?0:turns,!tiled && slot===3?contrastLookup(rgba):undefined,
-                                  crop,modelSide);
+  const modelSide=auxiliary || quickPortrait?320:smallerTile?384:undefined;
+  const enhance=(!tiled && slot===3) || (brightest<135 && (!state.passes.size || coverage || retry));
+  const points=await inferCorners(rgba,side,auxiliary?0:turns,enhance?contrastLookup(rgba):undefined,crop,modelSide);
   const visible=cornerCards(points);
   const direct=foregroundCornerGroup(visible);
-  if (!focus) state.readableMarks=visible.filter(({rank,score,box:[a,b,c,d]})=>
+  if (!auxiliary) state.readableMarks=visible.filter(({rank,score,box:[a,b,c,d]})=>
     rank<=10 && score>=.54 && Math.min(c-a,d-b)>=side*.018).length>=2;
   const corroboratedFocus=focus && state.focusSupport.length>=3 &&
     state.focusSupport.every(card=>direct.some(mark=>mark.card===card));
-  if (full && !focus && direct.filter(card=>card.score>=.43).length<=2) {
+  if (full && !auxiliary && direct.filter(card=>card.score>=.43).length<=2) {
     state.detailViews ??= cornerDetailViews(scene,side,width,height);
   }
   const next=(slot+1)%(6+(state.detailViews?.length ?? 0));
@@ -631,7 +682,7 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
   const retryDisputed=(cards,disputed)=>{
     state.passes.clear();
     if (quickPortrait) state.triedQuickPortrait=true;
-    else if (!focus) state.step=next;
+    else if (!auxiliary) state.step=next;
     return report({...cornerHand(cards.filter(card=>!disputed.includes(card))),
       disputedKey:rankKey(cards)});
   };
@@ -640,7 +691,7 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
   // Every region must come from this frame and belong to a distinct card.
   const rankCheckKey=direct.map(card=>card.card).sort().join(",");
   const checkForThree=direct.length===4 && direct.some(card=>card.rank===5);
-  const canConfirm=(!focus || corroboratedFocus) && !knownHand && direct===visible && direct.length===4 &&
+  const canConfirm=(!auxiliary || corroboratedFocus) && !knownHand && direct===visible && direct.length===4 &&
       direct.every(card=>card.rank<=10 && card.score>=.59) && !direct.every(card=>card.paired) &&
       (state.lastRankCheck?.key!==rankCheckKey || now-state.lastRankCheck.time>=700);
   let localized;
@@ -663,7 +714,7 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
   // instead of waiting for a full sweep through the remaining camera views.
   const atlasCutoff=checkForThree?.78:.66;
   const key=rankKey(direct);
-  if (!knownHand && !focus && !detail && !retry && direct===visible && direct.length===4 &&
+  if (!knownHand && !auxiliary && !detail && !retry && direct===visible && direct.length===4 &&
       direct.every(card=>card.rank<=10 && card.score>=atlasCutoff) &&
       !direct.every(card=>card.paired) && !cornerDetailUnavailable && state.lastDetailKey!==key) {
     state.lastDetailKey=key;
@@ -676,18 +727,22 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
       cornerDetailUnavailable=true;
     }
   }
-  if (!focus && strong) {
+  if (!auxiliary && strong) {
     state.passes.clear();
     if (detail || retry) state.step=next;
     const hand=cornerHand(direct,.53,!detail && !retry && direct===visible);
     return report({...hand,directRead:true});
   }
-  if (!focus && !state.focusTried && !retry) {
+  if (!auxiliary && !state.focusTried && !retry) {
     state.focusCrop=distantCornerView(direct,side,width,height);
     state.focusTried=Boolean(state.focusCrop);
     if (state.focusCrop) state.focusSupport=visible.filter(card=>card.score>=.48).map(card=>card.card);
   }
-  if (!focus && !retry && direct.length>=2 && direct.length<=4) {
+  if (!auxiliary && !retry && !state.focusCrop && !state.coverageTried && state.passes.size>=2) {
+    state.coverageCrop=complementaryCornerView(scene,side,width,height,direct);
+    state.coverageTried=Boolean(state.coverageCrop);
+  }
+  if (!auxiliary && !retry && direct.length>=2 && direct.length<=4) {
     const strength=direct.reduce((sum,card)=>sum+Math.max(0,card.score-.38),0);
     if (strength>(state.retryStrength ?? 0)) {
       state.retryStrength=strength;
@@ -695,18 +750,18 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
     }
   }
   if (quickPortrait) state.triedQuickPortrait=true;
-  else if (!focus) state.step=next;
+  else if (!auxiliary) state.step=next;
   for (const [view,pass] of state.passes) {
     if (now-pass.time>9000) state.passes.delete(view);
     else pass.points=pass.points.filter(old=>!points.some(hit=>
       !retry && hit.card!==old.card && hit.score>=.52 &&
       hit.score>=old.score-.03 && boxOverlap(hit.box,old.box)>.28));
   }
-  state.passes.set(focus?-2:quickPortrait?-1:slot,{time:now,points});
+  state.passes.set(coverage?-3:focus?-2:quickPortrait?-1:slot,{time:now,points});
   const combined=cornerCards(combineCornerViews([...state.passes.values()].map(pass=>pass.points)));
   const combinedCards=foregroundCornerGroup(combined);
   const hand=cornerHand(combinedCards,state.passes.size>1?.46:.53);
-  const latest={...cornerHand(direct,.53,!focus && !detail && !retry && direct===visible),directRead:!focus};
+  const latest={...cornerHand(direct,.53,!auxiliary && !detail && !retry && direct===visible),directRead:!auxiliary};
   if (latest.paired) return report(latest);
   // Cached views can corroborate an incomplete view of the current hand.
   // A complete contradictory read gets checked by the camera's confirmation window.
@@ -718,7 +773,7 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
       const at=remaining.indexOf(card.rank);
       if (at>=0) { remaining.splice(at,1); agreements++; }
     }
-    if (agreements<2) return report(latest);
+    if (agreements<2 && !corroboratesSpread(visible,combined,crop)) return report(latest);
     const fives=combinedCards.slice(0,4).filter(card=>card.rank===5 &&
       !(localized && direct.some(mark=>mark.card===card.card && boxOverlap(mark.box,card.box)>.70)));
     const verified=fives.length?await readLocalizedRanks(rgba,side,fives):null;
@@ -2191,14 +2246,32 @@ let scannerReplied=false;
 const firstFrameNotice="Waiting for camera frames…";
 const firstScanNotice="Waiting for the scanner’s first read…";
 const scanningNotice="Searching for a four-card hand…";
-const diagnosticsEnabled=new URLSearchParams(location.search).get("debug")==="1";
-const diagnostics=diagnosticsEnabled?document.createElement("p"):null;
+const diagnostics=document.createElement("p");
+const buildButton=document.querySelector("#build-id");
+diagnostics.id="camera-diagnostics";
+diagnostics.setAttribute("aria-label","Camera diagnostics");
+status.after(diagnostics);
 let debugSent=0, debugReceived=0, debugRanks="", debugDuration=0, debugEngine="starting";
-if (diagnostics) {
-  diagnostics.setAttribute("aria-label","Camera diagnostics");
-  diagnostics.style.cssText="font-size:.85rem;color:#686868;overflow-wrap:anywhere";
-  document.querySelector("#status").after(diagnostics);
+let developerMode=false, buildTaps=0, lastBuildTap=-Infinity;
+function setDeveloperMode(enabled) {
+  developerMode=enabled;
+  status.hidden=diagnostics.hidden=!enabled;
+  buildButton.setAttribute("aria-pressed",String(enabled));
+  buildTaps=0;
+  updateScannerDiagnostics();
 }
+setDeveloperMode(new URLSearchParams(location.search).get("debug")==="1");
+buildButton.addEventListener("click",()=>{
+  const now=performance.now();
+  if (now-lastBuildTap>600) buildTaps=0;
+  lastBuildTap=now;
+  if (++buildTaps===3) setDeveloperMode(!developerMode);
+});
+window.addEventListener("keydown",event=>{
+  if (event.key!=="F3") return;
+  event.preventDefault();
+  if (!event.repeat) setDeveloperMode(!developerMode);
+});
 
 function watchVideoFrames(request) {
   if (typeof video.requestVideoFrameCallback!=="function") return;
@@ -2213,7 +2286,7 @@ function watchVideoFrames(request) {
 }
 
 function updateScannerDiagnostics() {
-  if (!diagnostics) return;
+  if (!developerMode) return;
   const videoFrameCount=presentedFrame?String(presentedFrame):"none";
   diagnostics.textContent=
     `${debugEngine} · ${video.videoWidth}×${video.videoHeight} · video frames ${videoFrameCount} · `+
@@ -2237,6 +2310,13 @@ function sameStillFrame(current, previous) {
     total+=delta;
   }
   return total<=1.5*current.length;
+}
+function cameraChangedView(current,previous) {
+  let changed=0;
+  for (let i=0;i<current.length;i++) {
+    if (Math.abs(current[i]-previous[i])>30 && ++changed>current.length*.20) return true;
+  }
+  return false;
 }
 function currentCameraSignature(measureSharpness=false) {
   drawScannerFrame(signaturePixels,video,video.videoWidth,video.videoHeight,96);
@@ -2385,7 +2465,7 @@ function processScan(result, size) {
     // A single late result cannot confirm a hand after the scene has moved.
     // Two consecutive strong reads from distinct captured frames can.
     const moved=captureSignature && !sameScene(current,captureSignature);
-    const late=moved && performance.now()-captureTime>1600;
+    const late=moved && (performance.now()-captureTime>1600 || cameraChangedView(current,captureSignature));
     const previousDelayed=delayedHand;
     delayedHand=undefined;
     if (moved && !result.complete) return;
@@ -2518,8 +2598,7 @@ async function startCamera() {
   }
   const request = ++generation;
   toggle.disabled = true;
-  toggle.textContent = "Starting camera…";
-  setStatus("");
+  setStatus("Starting camera…");
   try {
     const next = await navigator.mediaDevices.getUserMedia({
       audio: false, video: {facingMode: {ideal: "environment"}, width: {ideal: 1920}, height: {ideal: 1440}}
