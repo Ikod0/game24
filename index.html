@@ -68,7 +68,7 @@ li span{color:var(--accent)}
   <ul id="solutions" aria-label="Expressions that make 24"></ul>
 </section>
 </main>
-<button id="build-id" type="button" aria-label="Game 24 build" aria-pressed="false">Build a0cffb3</button>
+<button id="build-id" type="button" aria-label="Game 24 build" aria-pressed="false">Build local</button>
 <script>
 "use strict";
 
@@ -638,7 +638,6 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
                        crops:cornerViewports(scene,side,width,height)};
   }
   const state=cornerStreamState;
-  const report=hand=>({...hand,sceneChanged:changed});
   const slot=state.step;
   const tiled=state.crops.length>0;
   const baseCount=4+(state.detailViews?.length ?? 0);
@@ -669,6 +668,9 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
   const points=await inferCorners(rgba,side,auxiliary?0:turns,enhance?contrastLookup(rgba):undefined,crop,modelSide);
   const visible=cornerCards(points);
   const direct=foregroundCornerGroup(visible);
+  const view=coverage?"coverage":focus?"close-up":quickPortrait?"center":detail?"detail":crop?"tile":"full frame";
+  const report=hand=>({...hand,sceneChanged:changed,rawRanks:visible.map(card=>card.rank),
+    view:`${view}${auxiliary || !turns?"":" "+turns*90+"°"}${enhance?", contrast":""}`});
   if (!auxiliary) state.readableMarks=visible.filter(({rank,score,box:[a,b,c,d]})=>
     rank<=10 && score>=.54 && Math.min(c-a,d-b)>=side*.018).length>=2;
   const corroboratedFocus=focus && state.focusSupport.length>=3 &&
@@ -2238,7 +2240,7 @@ const signatureFrame=document.createElement("canvas");
 signatureFrame.width=signatureFrame.height=96;
 const signaturePixels=signatureFrame.getContext("2d",{willReadFrequently:true});
 let captureSignature, captureTime=0, confirmedSignature, confirmedAt=0;
-let delayedHand;
+let delayedHand, confirmationScene;
 let frameSharpness=0, previousSharpness=0, blurWaitAt=null;
 let videoFrameRequest, presentedFrame=0, submittedFrame=0, framePresentedAt=-Infinity;
 let submittedPixels, frameWatchdog, scannerNoticeTimer;
@@ -2251,7 +2253,8 @@ const buildButton=document.querySelector("#build-id");
 diagnostics.id="camera-diagnostics";
 diagnostics.setAttribute("aria-label","Camera diagnostics");
 status.after(diagnostics);
-let debugSent=0, debugReceived=0, debugRanks="", debugDuration=0, debugEngine="starting";
+let debugSent=0, debugReceived=0, debugRanks="", debugDuration=0, debugEngine="starting", debugView="", debugVisible="";
+let debugReadComplete=false;
 let developerMode=false, buildTaps=0, lastBuildTap=-Infinity;
 function setDeveloperMode(enabled) {
   developerMode=enabled;
@@ -2288,9 +2291,17 @@ function watchVideoFrames(request) {
 function updateScannerDiagnostics() {
   if (!developerMode) return;
   const videoFrameCount=presentedFrame?String(presentedFrame):"none";
+  const latest=recentHands.at(-1);
+  const votes=latest?recentHands.filter(reading=>reading.key===latest.key).length:0;
+  const progress=latest?`candidate ${latest.key} · ${votes} matching, ${recentHands.length-votes} competing`:
+    lastKey?`confirmed ${lastKey}`:"awaiting confirmation";
   diagnostics.textContent=
     `${debugEngine} · ${video.videoWidth}×${video.videoHeight} · video frames ${videoFrameCount} · `+
     `scans ${debugReceived}/${debugSent} · last read ${debugRanks || "none"}`+
+    (debugRanks?(debugReadComplete?" (complete)":" (partial)"):"")+
+    (debugView?` · ${debugView}`:"")+
+    (debugVisible && debugVisible!==debugRanks?` · current view saw ${debugVisible}`:"")+
+    ` · ${progress}`+
     (debugDuration?` · last scan ${debugDuration} ms`:"");
 }
 
@@ -2348,7 +2359,7 @@ function releaseScanner() {
   clearTimeout(scannerStartupTimer);
   cornerWorkerFailed = false;
   captureSignature = null;
-  delayedHand = undefined;
+  delayedHand = confirmationScene = undefined;
   confirmedSignature = null;
   previousSharpness = 0;
   blurWaitAt = null;
@@ -2453,7 +2464,11 @@ function processScan(result, size) {
   if (diagnostics) {
     debugReceived++;
     debugEngine=result.localizedRanks?"corner and rank models":result.cornerModel?"model running":"basic scanner";
-    debugRanks=result.found.map(card=>card.rank===1?"A":card.rank).join(", ");
+    const format=ranks=>ranks.sort((a,b)=>a-b).map(rank=>rank===1?"A":rank).join(", ");
+    debugRanks=format(result.found.map(card=>card.rank));
+    debugVisible=result.rawRanks?format([...result.rawRanks]):"";
+    debugReadComplete=result.complete;
+    debugView=[result.view,result.sceneChanged?"new scene":""].filter(Boolean).join(" · ");
     debugDuration=Math.round(performance.now()-captureTime);
     updateScannerDiagnostics();
   }
@@ -2462,6 +2477,13 @@ function processScan(result, size) {
     if (status.textContent===firstFrameNotice || status.textContent===firstScanNotice) setStatus(scanningNotice);
     if (result.disputedKey) recentHands=recentHands.filter(reading=>reading.key!==result.disputedKey);
     const current=currentCameraSignature();
+    // A major change in what was captured ends the old hand's voting
+    // window, even if the first scan of the new view found only a few cards.
+    if (result.modelScanned===false || (captureSignature && confirmationScene &&
+        cameraChangedView(captureSignature,confirmationScene))) {
+      recentHands=[];
+      confirmationScene=undefined;
+    }
     // A single late result cannot confirm a hand after the scene has moved.
     // Two consecutive strong reads from distinct captured frames can.
     const moved=captureSignature && !sameScene(current,captureSignature);
@@ -2478,12 +2500,13 @@ function processScan(result, size) {
       if (previousDelayed?.key!==key || gap<65 || gap>6400) return;
       result={...result,paired:true};
     }
-    if (result.modelScanned === false) recentHands = [];
-    else if (result.sceneChanged && result.complete) {
+    if (result.sceneChanged && result.complete) {
       const key=rankKey(result.found);
       recentHands=recentHands.filter(reading=>reading.key===key);
     }
+    if (result.complete && captureSignature) confirmationScene=captureSignature;
     acceptScan(result,captureTime || performance.now());
+    updateScannerDiagnostics();
     if (result.complete && rankKey(result.found)===lastKey &&
         captureSignature && sameStillFrame(current,captureSignature)) {
       confirmedSignature=current;
@@ -2638,7 +2661,7 @@ async function startCamera() {
     }
     debugSent=debugReceived=debugDuration=0;
     scannerReplied=false; captureTime=0;
-    debugRanks=""; debugEngine="starting";
+    debugRanks=debugView=debugVisible=""; debugReadComplete=false; debugEngine="starting";
     video.srcObject = stream;
     await video.play();
     if (request !== generation) return;
