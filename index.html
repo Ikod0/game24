@@ -68,7 +68,7 @@ li span{color:var(--accent)}
   <ul id="solutions" aria-label="Expressions that make 24"></ul>
 </section>
 </main>
-<button id="build-id" type="button" aria-label="Game 24 build" aria-pressed="false">Build a592865</button>
+<button id="build-id" type="button" aria-label="Game 24 build" aria-pressed="false">Build 25a8dd8 · Experimental</button>
 <script>
 "use strict";
 
@@ -191,6 +191,7 @@ let cornerModelPromise;
 let cornerRankPromise;
 let cornerDetailUnavailable=false;
 let cornerStreamState;
+let cornerTracker;
 let bundledCornerModel;
 
 function boxOverlap(a,b) {
@@ -624,11 +625,151 @@ function corroboratesSpread(current,combined,crop) {
     combined.every(card=>observed.some(mark=>mark.card===card.card) || !cornerInView(card.box,crop));
 }
 
+function trackedSceneShift(previous,current,side) {
+  if (sameScene(previous,current)) return [0,0];
+  // Align the small luminance grid before associating corner coordinates.
+  // Extensive unexplained motion invalidates the track history.
+  let best, error=Infinity;
+  for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) {
+    let sum=0, changed=0;
+    for (let y=1;y<23;y++) for (let x=1;x<23;x++) {
+      const delta=Math.abs(previous[y*24+x]-current[(y+dy)*24+x+dx]);
+      sum+=Math.min(delta,48);
+      if (delta>26) changed++;
+    }
+    const cost=sum+242*(Math.abs(dx)+Math.abs(dy));
+    if (changed<=77 && sum<=5700 && cost<error) {
+      best=[dx*side/24,dy*side/24];
+      error=cost;
+    }
+  }
+  return best;
+}
+
+function cornerAppearance(rgba,side,box) {
+  if (!rgba) return null;
+  const [a,b,c,d]=box, pixels=new Float32Array(48);
+  if (Math.min(c-a,d-b)<6 || a<0 || b<0 || c>side || d>side) return null;
+  let sum=0,squares=0;
+  for (let y=0;y<8;y++) for (let x=0;x<6;x++) {
+    const at=(Math.floor(b+(y+.5)*(d-b)/8)*side+Math.floor(a+(x+.5)*(c-a)/6))*4;
+    const value=(54*rgba[at]+183*rgba[at+1]+19*rgba[at+2])/256;
+    pixels[y*6+x]=value;
+    sum+=value;
+    squares+=value*value;
+  }
+  const mean=sum/pixels.length, deviation=Math.sqrt(Math.max(0,squares/pixels.length-mean*mean));
+  if (deviation<10) return null;
+  return pixels.map(value=>(value-mean)/Math.max(14,deviation));
+}
+
+function sameCornerAppearance(a,b) {
+  if (!a || !b) return false;
+  let error=0;
+  for (let i=0;i<a.length;i++) error+=Math.abs(a[i]-b[i]);
+  return error<=.48*a.length;
+}
+
+function equivalentTrackView(a,b) {
+  const [x,y,size,rotation,resolution,enhanced]=a;
+  const [u,v,extent,otherRotation,otherResolution,otherEnhanced]=b;
+  return rotation===otherRotation && enhanced===otherEnhanced &&
+    Math.min(resolution,otherResolution)>=.88*Math.max(resolution,otherResolution) &&
+    boxOverlap([x,y,x+size,y+size],[u,v,u+extent,v+extent])>=.82;
+}
+
+function updateCornerTracks(previous,scene,marks,rgba,side,width,height,crop,view,now) {
+  const compatible=previous?.side===side && previous.width===width && previous.height===height;
+  const shift=compatible?trackedSceneShift(previous.scene,scene,side):null;
+  const tracks=shift?previous.tracks.filter(track=>now-track.time<=4400):[];
+  for (const track of tracks) {
+    track.box=track.box.map((value,i)=>value+shift[i%2]);
+    track.current=null;
+    for (const [view,read] of track.observations) {
+      if (now-read.time>4400) track.observations.delete(view);
+    }
+  }
+  const points=marks.filter(mark=>mark.score>=.30).slice(0,20);
+  for (const point of points) {
+    let best, fit=.24;
+    for (const track of tracks) {
+      if (track.current) continue;
+      const overlap=boxOverlap(track.box,point.box);
+      if (overlap>=fit) { fit=overlap; best=track; }
+    }
+    if (!best) {
+      // Weak observations can keep geometry current, but cannot start a track.
+      if (point.score<.49) continue;
+      best={observations:new Map(),time:now,misses:0};
+      tracks.push(best);
+    }
+    if (point.score>=.47) {
+      const appearance=cornerAppearance(rgba,side,point.box);
+      if (best.appearance && appearance && !sameCornerAppearance(best.appearance,appearance)) {
+        best.observations.clear();
+      }
+      best.appearance=appearance;
+      for (const priorView of best.observations.keys()) {
+        if (equivalentTrackView(priorView,view)) best.observations.delete(priorView);
+      }
+      best.observations.set(view,{card:point.card,score:point.score,time:now});
+      if (best.observations.size>6) best.observations.delete(best.observations.keys().next().value);
+      best.time=now;
+    }
+    best.box=point.box;
+    best.current=point;
+    best.misses=0;
+  }
+  for (const track of tracks) {
+    if (!track.current && (!crop || cornerInView(track.box,crop))) track.misses++;
+  }
+  const active=tracks.filter(track=>track.misses<2).sort((a,b)=>b.time-a.time).slice(0,20);
+  return {scene,tracks:active,points,crop,side,width,height};
+}
+
+function trackedCornerHand(tracker,rgba,now) {
+  const {tracks,points,crop,side}=tracker;
+  const hits=[], currentCards=new Set();
+  const pending=new Set(), corroborated=new Set();
+  for (const track of tracks) {
+    const votes=new Map();
+    for (const read of track.observations.values()) {
+      if (now-read.time>4400) continue;
+      const vote=votes.get(read.card) ?? {card:read.card,count:0,weight:0,score:0};
+      vote.count++;
+      vote.weight+=read.score;
+      vote.score=Math.max(vote.score,read.score);
+      votes.set(read.card,vote);
+    }
+    const [best,other]=[...votes.values()].sort((a,b)=>b.weight-a.weight);
+    if (!best || best.score<.57 || best.weight-(other?.weight ?? 0)<.31) continue;
+    // A single strong view may propose a card for the independent rank
+    // reader. It cannot provide track consensus on its own.
+    if (best.count<2 && (best.score<.69 || other)) continue;
+    const current=track.current;
+    if (current?.score>=.52 && current.card===best.card) currentCards.add(best.card);
+    else {
+      // A missed mark from inside the current tile is contrary evidence.
+      // Outside a tile it must still be visible in the original snapshot.
+      if (current || !crop || cornerInView(track.box,crop) ||
+          !sameCornerAppearance(track.appearance,cornerAppearance(rgba,side,track.box))) continue;
+    }
+    (best.count>=2?corroborated:pending).add(best.card);
+    hits.push({card:best.card,score:best.score,box:track.box});
+  }
+  const cards=cornerCards(hits);
+  if (cards.length!==4 || cards.some(card=>card.rank>10) || currentCards.size<2 ||
+      points.some(point=>point.score>=.48 && !cards.some(card=>card.card===point.card))) return null;
+  return {cards,support:currentCards.size,
+    needsRankCheck:cards.some(card=>pending.has(card.card) && !corroborated.has(card.card))};
+}
+
 async function scanCornerStream(rgba,side,width,height,confirmedKey) {
   const scene=cornerSceneSample(rgba,side), now=performance.now();
   const brightest=Math.max(...scene);
   if (brightest-Math.min(...scene)<13) {
     cornerStreamState=null;
+    cornerTracker=null;
     return {...cornerHand([]),modelScanned:false};
   }
   const changed=!cornerStreamState || cornerStreamState.width!==width || cornerStreamState.height!==height ||
@@ -666,10 +807,12 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
   const modelSide=auxiliary || quickPortrait?320:smallerTile?384:undefined;
   const enhance=(!tiled && slot===3) || (brightest<135 && (!state.passes.size || coverage || retry));
   const points=await inferCorners(rgba,side,auxiliary?0:turns,enhance?contrastLookup(rgba):undefined,crop,modelSide);
+  const trackView=[...(crop ?? [0,0,side]),auxiliary?0:turns,modelSide ?? CORNER_RESOURCES.inputSize ?? side,Number(enhance)];
+  cornerTracker=updateCornerTracks(cornerTracker,scene,points,rgba,side,width,height,crop,trackView,now);
   const visible=cornerCards(points);
   const direct=foregroundCornerGroup(visible);
   const view=coverage?"coverage":focus?"close-up":quickPortrait?"center":detail?"detail":crop?"tile":"full frame";
-  const report=hand=>({...hand,sceneChanged:changed,rawRanks:visible.map(card=>card.rank),
+  const report=hand=>({...hand,sceneChanged:changed,rawRanks:visible.map(card=>card.rank),cornerTracks:cornerTracker.tracks.length,
     view:`${view}${auxiliary || !turns?"":" "+turns*90+"°"}${enhance?", contrast":""}`});
   if (!auxiliary) state.readableMarks=visible.filter(({rank,score,box:[a,b,c,d]})=>
     rank<=10 && score>=.54 && Math.min(c-a,d-b)>=side*.018).length>=2;
@@ -781,6 +924,20 @@ async function scanCornerStream(rgba,side,width,height,confirmedKey) {
     const verified=fives.length?await readLocalizedRanks(rgba,side,fives):null;
     const disputed=disputedFivesInView(state.disputedFives,combinedCards.slice(0,4),verified);
     if (disputed.length) return retryDisputed(combinedCards.slice(0,4),disputed);
+  }
+  if (!hand.complete && !latest.complete) {
+    const tracked=trackedCornerHand(cornerTracker,rgba,now);
+    if (tracked) {
+      const fives=tracked.cards.filter(card=>card.rank===5);
+      const evidence=tracked.needsRankCheck?await readLocalizedRanks(rgba,side,tracked.cards):
+        fives.length?await readLocalizedRanks(rgba,side,fives):null;
+      const disputed=disputedFivesInView(state.disputedFives,tracked.cards,evidence);
+      if (disputed.length) return retryDisputed(tracked.cards,disputed);
+      if (!tracked.needsRankCheck || evidence?.confirmed) {
+        return report({...cornerHand(tracked.cards),tracked:true,trackedSupport:tracked.support,
+          localizedRanks:Boolean(tracked.needsRankCheck && evidence?.confirmed)});
+      }
+    }
   }
   return report(hand);
 }
@@ -2254,6 +2411,7 @@ diagnostics.id="camera-diagnostics";
 diagnostics.setAttribute("aria-label","Camera diagnostics");
 status.after(diagnostics);
 let debugSent=0, debugReceived=0, debugRanks="", debugDuration=0, debugEngine="starting", debugView="", debugVisible="";
+let debugTracks=0, debugTrackSupport=0;
 let debugReadComplete=false;
 let developerMode=false, buildTaps=0, lastBuildTap=-Infinity;
 function setDeveloperMode(enabled) {
@@ -2301,6 +2459,8 @@ function updateScannerDiagnostics() {
     (debugRanks?(debugReadComplete?" (complete)":" (partial)"):"")+
     (debugView?` · ${debugView}`:"")+
     (debugVisible && debugVisible!==debugRanks?` · current view saw ${debugVisible}`:"")+
+    (debugTracks?` · corner tracks ${debugTracks}`:"")+
+    (debugTrackSupport?` · tracked hand, ${debugTrackSupport} seen this frame`:"")+
     ` · ${progress}`+
     (debugDuration?` · last scan ${debugDuration} ms`:"");
 }
@@ -2469,6 +2629,8 @@ function processScan(result, size) {
     debugVisible=result.rawRanks?format([...result.rawRanks]):"";
     debugReadComplete=result.complete;
     debugView=[result.view,result.sceneChanged?"new scene":""].filter(Boolean).join(" · ");
+    debugTracks=result.cornerTracks ?? 0;
+    debugTrackSupport=result.trackedSupport ?? 0;
     debugDuration=Math.round(performance.now()-captureTime);
     updateScannerDiagnostics();
   }
@@ -2659,7 +2821,7 @@ async function startCamera() {
         scan();
       },10000);
     }
-    debugSent=debugReceived=debugDuration=0;
+    debugSent=debugReceived=debugDuration=debugTracks=debugTrackSupport=0;
     scannerReplied=false; captureTime=0;
     debugRanks=debugView=debugVisible=""; debugReadComplete=false; debugEngine="starting";
     video.srcObject = stream;
